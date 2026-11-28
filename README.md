@@ -69,6 +69,10 @@ result code=102
 
 ## 安装
 
+### ⬇️ 直接下载
+
+**[rearpet.apk v0.5](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
+
 ### 前置条件
 
 - 小米 17 Pro Max，MIUI 版本能在背屏上用「妙享背屏」
@@ -79,8 +83,9 @@ result code=102
 ### 三步
 
 ```powershell
-# 1. 装 APK（从 Releases 下载）
+# 1. 装 APK（上面那个链接下载下来的）
 adb install rearpet.apk
+
 
 # 2. 部署手机端守护进程
 powershell -NoProfile -ExecutionPolicy Bypass -File daemon\install.ps1
