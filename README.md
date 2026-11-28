@@ -1,4 +1,4 @@
-﻿# rearpet · 小米 17 Pro Max 背屏宠物
+# rearpet · 小米 17 Pro Max 背屏宠物
 
 在小米 17 Pro Max 的**妙享背屏**上养一只会动的宠物，它会跟着你电脑上的 AI 助手一起「上班」。
 
@@ -73,7 +73,7 @@ result code=102
 
 ### ⬇️ 直接下载
 
-**[rearpet.apk v0.5.2](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
+**[rearpet.apk v0.5.3](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
 
 ### 前置条件
 
@@ -100,10 +100,33 @@ cd server; node server.js
 
 > 为什么要双击？背屏休眠时 `move-stack` 不生效，必须先把它点亮。
 
-### 手机重启之后
+### 手机重启之后：自动恢复
 
-`/data/local/tmp` 会被清空，daemon 也没了。**重新跑一遍 `daemon\install.ps1`** 即可。
-（想免掉这步就得用 Shizuku 或 root，见文档。）
+`/data/local/tmp` 会被清空，daemon 就没了。**装一次看门狗，以后不用手动管**：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File daemon\autostart.ps1 -Install
+```
+
+它会往 Windows 启动文件夹放一个隐藏窗口的启动器，登录时自动拉起 `autorecover.ps1`。
+看门狗盯两件事：
+
+- 手机的 `boot_id` 变了（Linux 每次启动都会换这个 UUID）= 手机重启过
+- `/data/local/tmp/petd.pid` 里的进程不在了
+
+任一发生就自动重新部署。**实测意外 `kill -9` 后 5 秒内恢复。**
+
+**它不会违背你的意愿**：`--kill` 会写一个 `paused` 标记（放在 App 私有目录，重启不会被清），
+看门狗看到就闭嘴；只有重新跑 `install.ps1` 才会清掉标记。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File daemon\autostart.ps1 -Status   # 看状态
+powershell -NoProfile -ExecutionPolicy Bypass -File daemon\autostart.ps1 -Remove   # 卸载自启
+```
+
+> **为什么看门狗在 PC 上而不是手机上？**
+> 没有 root 或 Shizuku 的话，手机端拿不到执行 `am display move-stack` 的 shell 权限。
+> 那份权限只存在于 adb 连接里，所以「重启后恢复」的逻辑只能放在 PC 侧。
 
 ---
 

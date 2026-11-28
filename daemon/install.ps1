@@ -107,3 +107,11 @@ Say ("pet task     : " + (& $adb @adbArgv shell "am stack list" 2>$null | Select
 Say ""
 Say "--- petd.log (tail) ---"
 & $adb @adbArgv shell "tail -8 $tmp/petd.log" 2>$null
+
+# A successful deploy means the user wants the pet running. Clear the
+# "paused on purpose" flag so autorecover.ps1 may resume watching.
+# NOTE: this comment must stay ASCII. PS 5.1 decodes .ps1 as GBK, and a UTF-8
+# Chinese comment here ate the line break and swallowed the rm command below.
+& $adb @adbArgv shell "rm -f /storage/emulated/0/Android/data/com.rearpet.pet/files/paused" 2>$null | Out-Null
+Say ""
+Say "(autorecover: paused flag cleared - the watchdog may resume)"

@@ -42,6 +42,9 @@ LASTF=/data/local/tmp/petd.last
 CNTF=/data/local/tmp/petd.fights
 # App 的「请把我搬到背屏」请求文件（App 写、这里读并删除）
 REQ=/storage/emulated/0/Android/data/com.rearpet.pet/files/relocate
+# 「用户主动停用」标记。放在 App 私有目录（重启不会被清），
+# PC 端的 autorecover.ps1 看到它就不会自动把 daemon 拉起来。
+PAUSEF=/storage/emulated/0/Android/data/com.rearpet.pet/files/paused
 
 # 按名字找触摸设备节点。
 # 注意：/dev/input/eventN 的编号**每次重启都会变**，不能写死。
@@ -416,6 +419,9 @@ if [ "$1" = "--kill" ]; then
         kill -9 "$p" 2>/dev/null
     done
     rm -f "$PIDF" "$KIDS"
+    # 记一个「用户主动停了」的标记，让 PC 端的 autorecover 别把它又拉起来。
+    # install.ps1 部署完成后会删掉这个文件。
+    echo "$(date +%s)" > "$PAUSEF" 2>/dev/null
     echo killed
     exit 0
 fi
