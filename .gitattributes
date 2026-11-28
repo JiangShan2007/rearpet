@@ -1,0 +1,18 @@
+# Line-ending policy.
+#
+# Everything here is LF, on purpose:
+#   - daemon/*.sh runs on Android as /system/bin/sh. A CRLF would make it die
+#     with "syntax error: unexpected '\r'" the moment it is pushed to the phone.
+#   - .ps1 / .py / .java / .js / .html all run fine with LF, and having one
+#     convention means what you clone is byte-identical to what you push.
+#
+# With core.autocrlf=true (the Windows default) a plain .sh would be checked
+# out as CRLF and silently break on the device. This file overrides that.
+* text=auto eol=lf
+
+# Never let git touch binary assets.
+*.png  binary
+*.webp binary
+*.apk  binary
+*.keystore binary
+*.idsig binary

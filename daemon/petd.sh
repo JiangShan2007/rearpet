@@ -9,9 +9,16 @@
 #     2) 官方背屏在台前时，也仍然能收到「双指上滑」把宠物叫回来。
 #   所以由一个 shell 进程负责，App 只管画宠物。
 #
-# 它做的事（全部只碰 1 号屏，绝不碰主屏 display 0）：
+# 它做的事（只碰 1 号屏，绝不碰主屏 display 0）：
 #   A. 手势：背屏双指下滑 -> 官方背屏；背屏双指上滑 -> 宠物
 #   B. 回收：官方背屏抢到 1 号屏前台时，按当前模式决定要不要把宠物拉回来
+#
+# 对手机正常功能的影响，设计上压到最小：
+#   - **不 kill 任何不属于本脚本的进程**。--kill 只清自己登记的那几个 pid。
+#   - **自动回收（auto）绝不做 move-stack 往返**，所以永远不会闪屏。
+#     唯一会闪一下的动作是用户自己双指上滑（force），那是用户明确要求的。
+#   - 只在 /data/local/tmp 下写自己的几个小文件，不改系统设置、不碰别的应用。
+#   - 读取触摸和 logcat 都是只读旁路，不会消费事件，不影响正常触摸/系统日志。
 #
 # 旧版本的做法是 move-stack 到主屏再 move-stack 回背屏，宠物会在主屏上整屏
 # 出现约 0.35 秒 —— 那就是「正常使用手机时闪屏」的真正原因，已彻底去掉。
@@ -30,6 +37,7 @@ MODE=/data/local/tmp/pet.mode
 LOGF=/data/local/tmp/petd.log
 GEST=/data/local/tmp/petgest.sh
 PIDF=/data/local/tmp/petd.pid
+KIDS=/data/local/tmp/petd.kids
 LASTF=/data/local/tmp/petd.last
 CNTF=/data/local/tmp/petd.fights
 # App 的「请把我搬到背屏」请求文件（App 写、这里读并删除）
@@ -103,15 +111,20 @@ raise_pet() {
         return
     fi
     # 任务已经在背屏、只是被官方桌面压在下面：同屏 move-stack 会被拒
-    # （"to its current taskDisplayArea"），只能搬出去再搬回来。
-    # 这一下会让它在主屏上闪约 0.1 秒，所以自动回收时主屏亮着就先不搬。
-    if [ "$how" = "auto" ] && main_screen_awake; then
-        log "raise: 宠物被压在官方下面，但主屏亮着，先不搬（避免闪主屏）"
+    # （"to its current taskDisplayArea"），只能搬出去再搬回来 ——
+    # 而这一下会让宠物在主屏上整屏出现约 0.1 秒（主屏灭着时，闪的是背屏本身）。
+    #
+    # 所以这里的分工是硬性的：
+    #   auto  —— 自动回收，**永远不搬同屏任务**。宁可让宠物暂时被盖住，
+    #            也绝不为了"自动"去闪用户的屏。
+    #   force —— 用户双指上滑明确要求，才允许这一趟往返。
+    if [ "$how" = "auto" ]; then
+        log "raise: 宠物被官方压在下面，auto 不搬（搬会闪屏，等用户双指上滑）"
         return 1
     fi
     am display move-stack "$tid" 0 >/dev/null 2>&1
     am display move-stack "$tid" "$REAR" >/dev/null 2>&1
-    log "raise: 搬出去再搬回来，把宠物顶到最前"
+    log "raise: [force] 搬出去再搬回来，把宠物顶到最前"
 }
 
 # 宠物任务现在在哪个屏上：打印 "taskId displayId"（没有任务就什么都不打印）
@@ -161,9 +174,12 @@ show_official() {
     am broadcast -a com.rearpet.pet.BACK >/dev/null 2>&1
 }
 
-# 1 号屏现在最上面那个任务
+# 1 号屏现在最上面那个任务。
+# 注意：这里一定要保留 `head`。dumpsys 写满管道后会收到 SIGPIPE 提前退出，
+# 不必把整个 Activity 栈 dump 完；否则每 15 秒一次的巡检就是一次全量 dump，
+# 在低端机上功耗/卡顿都很明显。4000 行足够覆盖到 Display #1。
 rear_top() {
-    dumpsys activity activities 2>/dev/null |
+    dumpsys activity activities 2>/dev/null | head -4000 |
         awk '/Display #1 /{f=1;next} f && /\* Task\{/{print;exit}'
 }
 
@@ -235,8 +251,15 @@ reclaim_loop() {
                am_proc_died:V 2>/dev/null |
         while read -r line; do
             case "$line" in
+                # 只在官方桌面**真的回到前台**时才算被抢。原来这里只匹配包名，
+                # 结果 wm_finish_activity / am_proc_died 之类也会命中，
+                # 背屏上任何一点动静都会触发一次抢占尝试。
                 *"$OFFICIAL_PKG"*)
-                    reclaim
+                    case "$line" in
+                        *wm_on_resume_called*|*wm_on_top_resumed_gained_called*)
+                            reclaim
+                            ;;
+                    esac
                     ;;
                 # 只认宠物本体（MainActivity）被结束/被杀；桌面图标那个
                 # Launcher 也是本包的，它一点开就 finish，别把它也当成"宠物没了"。
@@ -316,21 +339,33 @@ if [ "$1" = "--raise" ]; then
     exit 0
 fi
 
-# 清场：sh petd.sh --kill （把所有旧的 petd/petwd 连同它们的 getevent/logcat 杀掉）
+# 清场：sh petd.sh --kill
+#
+# 只清掉**本脚本自己**留下的进程，绝不按名字扫全系统。
+# 旧版本这里是 `ps -A | grep ' (getevent|logcat)$' | kill -9` —— 那是横扫，
+# 用户自己开的 logcat、其他调试工具、别人的 getevent 会被一起杀掉。
+# 现在改成：找 petd.sh 的进程 + 启动时登记的循环 pid，
+# 再连同它们的直接子进程（那几个 getevent / sh / logcat）一起收掉。
+#
 # 注意 ps -A 默认不带命令行，必须显式要 ARGS，否则匹配不到脚本名
 # （之前就是这样导致两个守护进程同时跑，日志里每条 rec 都出现两遍）。
 if [ "$1" = "--kill" ]; then
-    for p in $(ps -A -o PID,ARGS 2>/dev/null | grep -E "petd\.sh|petwd\.sh" |
-                   grep -v -- "--kill" | awk '{print $1}'); do
-        if [ "$p" != "$$" ]; then
-            kill -9 "$p" 2>/dev/null
-        fi
-    done
-    # 读事件的那几个子进程会变成孤儿，一起收掉
-    for p in $(ps -A -o PID,NAME 2>/dev/null | grep -E " (getevent|logcat)$" | awk '{print $1}'); do
+    self=$$
+    victims=$(ps -A -o PID,ARGS 2>/dev/null |
+                  grep -E "petd\.sh|petwd\.sh" |
+                  grep -v -- "--kill" | awk '{print $1}')
+    if [ -f "$KIDS" ]; then
+        victims="$victims $(cat "$KIDS" 2>/dev/null)"
+    fi
+    for p in $victims; do
+        [ -z "$p" ] && continue
+        [ "$p" = "$self" ] && continue
+        for c in $(ps -A -o PID,PPID 2>/dev/null | awk -v pp="$p" '$2==pp{print $1}'); do
+            kill -9 "$c" 2>/dev/null
+        done
         kill -9 "$p" 2>/dev/null
     done
-    rm -f "$PIDF"
+    rm -f "$PIDF" "$KIDS"
     echo killed
     exit 0
 fi
@@ -358,8 +393,11 @@ echo 0 > "$CNTF"
 log "=== petd 启动 pid=$$ 触摸设备=$(find_touch) ==="
 log "启动时 1 号屏前台：$(rear_top)"
 
-gesture_loop &
-reclaim_loop &
-verify_loop &
-request_loop &
+# 先把 4 个循环的 pid 记下来，--kill 时按这份名单精确清场，
+# 不用去猜系统里哪些 getevent/logcat 是"我们的"。
+: > "$KIDS"
+gesture_loop &  echo $! >> "$KIDS"
+reclaim_loop &  echo $! >> "$KIDS"
+verify_loop &   echo $! >> "$KIDS"
+request_loop &  echo $! >> "$KIDS"
 wait
