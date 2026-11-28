@@ -351,18 +351,32 @@ fi
 # （之前就是这样导致两个守护进程同时跑，日志里每条 rec 都出现两遍）。
 if [ "$1" = "--kill" ]; then
     self=$$
-    victims=$(ps -A -o PID,ARGS 2>/dev/null |
-                  grep -E "petd\.sh|petwd\.sh" |
-                  grep -v -- "--kill" | awk '{print $1}')
+    # 一次快照。**这一点很关键**：先杀父进程，它的子进程会被 reparent 到
+    # init（PPID 变成 1），之后再按 PPID 找子进程就找不到了 —— 实测会漏掉
+    # getevent / logcat / petgest 三个孤儿。所以必须先把整棵树算完。
+    SNAP=$(ps -A -o PID,PPID,ARGS 2>/dev/null)
+    roots=$(echo "$SNAP" | grep -E "petd\.sh|petwd\.sh" | grep -v -- "--kill" | awk '{print $1}')
     if [ -f "$KIDS" ]; then
-        victims="$victims $(cat "$KIDS" 2>/dev/null)"
+        roots="$roots $(cat "$KIDS" 2>/dev/null)"
     fi
-    for p in $victims; do
-        [ -z "$p" ] && continue
-        [ "$p" = "$self" ] && continue
-        for c in $(ps -A -o PID,PPID 2>/dev/null | awk -v pp="$p" '$2==pp{print $1}'); do
-            kill -9 "$c" 2>/dev/null
+    # 广度优先展开整棵树（用上面那份快照，不重新 ps）
+    tree=""
+    front="$roots"
+    while [ -n "$front" ]; do
+        next=""
+        for p in $front; do
+            [ -z "$p" ] && continue
+            case " $tree " in *" $p "*) continue ;; esac
+            tree="$tree $p"
+            next="$next $(echo "$SNAP" | awk -v pp="$p" '$2==pp{print $1}')"
         done
+        front="$next"
+    done
+    # 逆序（叶 -> 根）杀。这样不会留下"父死了、自己变孤儿还活着"的进程。
+    # 树外的进程（比如用户自己开的 logcat）根本不在 tree 里，不会被碰。
+    kills=$(echo $tree | tr ' ' '\n' | awk 'NF{a[NR]=$0} END{for(i=NR;i>0;i--)print a[i]}')
+    for p in $kills; do
+        [ "$p" = "$self" ] && continue
         kill -9 "$p" 2>/dev/null
     done
     rm -f "$PIDF" "$KIDS"
