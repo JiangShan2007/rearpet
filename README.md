@@ -1,4 +1,4 @@
-# rearpet · 小米 17 Pro Max 背屏宠物
+﻿# rearpet · 小米 17 Pro Max 背屏宠物
 
 在小米 17 Pro Max 的**妙享背屏**上养一只会动的宠物，它会跟着你电脑上的 AI 助手一起「上班」。
 
@@ -73,7 +73,7 @@ result code=102
 
 ### ⬇️ 直接下载
 
-**[rearpet.apk v0.5.1](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
+**[rearpet.apk v0.5.2](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
 
 ### 前置条件
 

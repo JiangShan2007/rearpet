@@ -102,7 +102,7 @@ raise_pet() {
     tid=$1
     disp=$2
     if [ -z "$tid" ]; then
-        place_pet
+        place_pet soft
         return
     fi
     if [ "$disp" != "$REAR" ]; then
@@ -110,6 +110,16 @@ raise_pet() {
         log "raise: 任务在 $disp 号屏，搬回 $REAR"
         return
     fi
+
+    # 任务已经在背屏。**如果它已经在前台，就什么都别做** ——
+    # 下面那趟 move-stack 往返要闪约 0.1 秒，宠物明明已经在最前面的时候
+    # 还去搬它，用户看到的就是"划一下闪一下"。
+    case "$(rear_top)" in
+        *"$PKG"*)
+            log "raise: 宠物已经在背屏前台，不搬"
+            return 0
+            ;;
+    esac
     # 任务已经在背屏、只是被官方桌面压在下面：同屏 move-stack 会被拒
     # （"to its current taskDisplayArea"），只能搬出去再搬回来 ——
     # 而这一下会让宠物在主屏上整屏出现约 0.1 秒（主屏灭着时，闪的是背屏本身）。
@@ -137,19 +147,35 @@ pet_task() {
              }'
 }
 
-# 把宠物放到背屏上（安装脚本、桌面图标、App 的「搬家请求」都走这里）。
+# 把宠物放到背屏上。
 #
-# 不能直接 `am start --display 1`：MIUI 一律拒绝（见 raise_pet 里的说明）。
-# 所以走唯一可行的两条：
-#   1) 任务已经在背屏、进程还活着 -> 什么都不用做；
-#   2) 否则先 force-stop 清掉可能已经空了的旧任务，在 0 号屏（唯一允许启动的屏）
-#      把活动重建起来，再 move-stack 整体搬到 1 号屏。
-# force-stop 是必要的：重装 APK 后留在背屏的那个任务里已经没有活动了，
-# 只搬任务只会搬过去一个空壳。
+# $1 = hard | soft
+#   hard —— 安装时用。force-stop 重建任务，能清掉重装 APK 后留在背屏的"空壳"。
+#   soft —— 运行期用（App 的搬家请求、自动回收）。**绝不 force-stop**。
+#
+# 为什么必须区分：force-stop 会杀掉 App，App 重启后落在 0 号屏、又写一次搬家
+# 请求，于是 request_loop 又 force-stop …… 实测每 2 秒一轮、任务号一路涨，
+# 就是用户看到的「一直在切换、退出」。
+#
+# soft 模式下如果任务已经存在，只做 move-stack 把它搬过去；只有任务真的不存在
+# 时才重建。
 place_pet() {
-    # 注意：这里**不做**"已经在背屏就跳过"的早退。重装 APK 之后，留在 1 号屏
-    # 的任务里已经没有活动了（进程可能还活着，但那只是前台服务），
-    # 早退会把这个空壳当成"已经好了"。每次都重建最省心。
+    pmode=${1:-soft}
+    set -- $(pet_task)
+    tid=$1
+    disp=$2
+
+    if [ -n "$tid" ] && [ "$pmode" != "hard" ]; then
+        if [ "$disp" = "$REAR" ]; then
+            log "place[soft]: 任务 $tid 已经在背屏，不动它"
+            return 0
+        fi
+        am display move-stack "$tid" "$REAR" >/dev/null 2>&1
+        log "place[soft]: 任务 $tid 从 $disp 号屏搬到 $REAR（不重建、不杀 App）"
+        return 0
+    fi
+
+    # 下面这条路径会杀掉 App，只在安装（--place）或任务确实不存在时走。
     am force-stop "$PKG" >/dev/null 2>&1
     sleep 0.3
     am start -n "$ACT" >/dev/null 2>&1
@@ -157,7 +183,7 @@ place_pet() {
     set -- $(pet_task)
     if [ -n "$1" ]; then
         am display move-stack "$1" "$REAR" >/dev/null 2>&1
-        log "place: 先在 0 号屏建任务 $1，再 move-stack 到 $REAR"
+        log "place[$pmode]: 先在 0 号屏建任务 $1，再 move-stack 到 $REAR"
     else
         log "place: 拉不起宠物任务，放弃"
     fi
@@ -305,14 +331,23 @@ verify_loop() {
 # 1 号屏（App 只能"启动到某块屏"，启动目标屏睡着时会被拒 error 102）。
 # 所以 App 会在这个文件里写一个时间戳，这里看到就把它搬过去。
 request_loop() {
+    lastreq=0
     while :; do
         if [ -f "$REQ" ]; then
             ts=$(cat "$REQ" 2>/dev/null)
             rm -f "$REQ" 2>/dev/null
-            log "req: App 请求上背屏 (ts=$ts)"
-            setmode pet
-            place_pet
-            echo 0 > "$CNTF"
+            now=$(date +%s)
+            # 闸门是必须的。App 在"自己认为还没到背屏"的时候会反复写这个文件，
+            # 不设冷却就会变成每 2 秒搬一次的死循环（任务号一路涨）。
+            if [ $((now - lastreq)) -ge 3 ]; then
+                lastreq=$now
+                log "req: App 请求上背屏 (ts=$ts)"
+                setmode pet
+                place_pet soft
+                echo 0 > "$CNTF"
+            else
+                log "req: 3 秒内重复请求，忽略"
+            fi
         fi
         sleep 1
     done
@@ -326,8 +361,9 @@ if [ "$1" = "--probe" ]; then
 fi
 
 # 单次放宠模式：sh petd.sh --place （install.ps1 用它把宠物摆上背屏）
+# 这里用 hard：重装 APK 后留在背屏的旧任务可能已经是空壳，必须重建一次。
 if [ "$1" = "--place" ]; then
-    place_pet
+    place_pet hard
     echo "pet=$(pet_task)"
     exit 0
 fi
