@@ -43,8 +43,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File daemon\autostart.ps1 -Instal
 |---|---|
 | 意外 `kill -9` 掉 daemon | **5 秒内自动恢复** |
 | 用户主动 `--kill` | 45 秒观察期，看门狗一动不动 ✅ |
+| **PC 先重启、手机 daemon 也不在**（看门狗没有历史记忆） | **15 秒内自动恢复** ✅ |
 | 重新 `install.ps1` | paused 清除，看门狗恢复看护 ✅ |
 | 单独启动第二个看门狗 | 被 lock 挡住，不会重复部署 ✅ |
+
+第三条是特意补的：最早的实现里有个 `firstRun` 判断，导致看门狗第一次启动时
+**不会**因为「daemon 不在」而部署——而「PC 和手机都重启过」恰恰是最常见的场景。
+这个判断已经去掉。
 
 ## 顺手修的两个坑
 

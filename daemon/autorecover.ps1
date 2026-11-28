@@ -96,7 +96,6 @@ try {
             $boot = (& $adb @adbArgv shell 'cat /proc/sys/kernel/random/boot_id' 2>$null)
             $boot = "$boot".Trim()
             $rebooted = ($boot -and $boot -ne $lastBoot -and $lastBoot -ne "")
-            $firstRun = ($lastBoot -eq "")
 
             # 4. is the daemon alive?
             $alive = (& $adb @adbArgv shell 'p=$(cat /data/local/tmp/petd.pid 2>/dev/null); if [ -n "$p" ] && kill -0 $p 2>/dev/null; then echo YES; else echo NO; fi' 2>$null)
@@ -106,7 +105,12 @@ try {
 
             $needDeploy = $false
             if ($rebooted) { $needDeploy = $true }
-            elseif ($daemonDead -and -not $firstRun) { $needDeploy = $true }
+            # Do NOT gate this on a "first run" flag. The common case is: PC
+            # reboots, phone also rebooted while it was off, watchdog starts
+            # fresh with no memory of the previous boot_id. If we skipped the
+            # first tick we would never restore anything until the user touched
+            # the phone. Deploying on a dead daemon at startup is exactly right.
+            elseif ($daemonDead) { $needDeploy = $true }
 
             if ($needDeploy) {
                 if (((Get-Date) - $lastDeploy).TotalSeconds -lt $CooldownSec) {
