@@ -2,6 +2,28 @@
 
 第一个公开版本。
 
+> **⚠️ 关于守护进程的重要修复（2026-11-28）**
+>
+> 仓库里的 `daemon/petd.sh` 已经修掉了几个**会影响手机正常使用**的问题，并且
+> 在真机（2509FPN0BC / HyperOS 4.0.8.0）上逐项验证过：
+>
+> 1. `--kill` 原来会 `ps | grep '(getevent|logcat)$' | kill -9`，**横扫系统上所有**
+>    `logcat` / `getevent` 进程，包括你自己的调试会话。现在只清 petd 自己的进程树。
+> 2. `raise_pet auto` 原来可能在宠物被盖住时做 `move-stack` 往返 —— 那正是「主屏/背屏
+>    闪一下」的根源，而巡检每 15 秒跑一次。现在 **auto 永不搬同屏任务**，只有你主动
+>    双指上滑才会。
+> 3. 抢占事件匹配从「任何带官方包名的日志行」收紧到只在
+>    `wm_on_resume_called` / `wm_on_top_resumed_gained_called` 时触发。
+> 4. 每 15 秒的巡检不再完整 dump Activity 栈（加了 `head`，管道满了就提前退出）。
+>
+> 实测：整个守护进程树约 **0.12% CPU**，`getevent`/`logcat` 采样 10 秒 **0.00%**
+> （纯阻塞读）。详见 [SAFETY.md](SAFETY.md)。
+>
+> **这个修复在仓库的 `daemon/` 里，APK 本身没有变化**（daemon 不打包进 APK）。
+> 用 `setup.ps1` 或 `daemon/install.ps1` 部署就会用上修复后的版本。
+> ↓ 下面是原始发布说明。
+
+
 ## 这是什么
 
 在小米 17 Pro Max 的妙享背屏上养一只会动的宠物，能跟着电脑上的 AI 助手一起「上班」。
