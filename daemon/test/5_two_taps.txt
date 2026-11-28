@@ -1,0 +1,17 @@
+EV_ABS       ABS_MT_SLOT            00000000
+EV_ABS       ABS_MT_TRACKING_ID     00000001
+EV_ABS       ABS_MT_POSITION_X      00002710
+EV_ABS       ABS_MT_POSITION_Y      00004e20
+EV_KEY       BTN_TOUCH              DOWN
+EV_SYN       SYN_REPORT             00000000
+EV_ABS       ABS_MT_TRACKING_ID     ffffffff
+EV_SYN       SYN_REPORT             00000000
+EV_ABS       ABS_MT_SLOT            00000001
+EV_ABS       ABS_MT_TRACKING_ID     00000002
+EV_ABS       ABS_MT_POSITION_X      00003a98
+EV_ABS       ABS_MT_POSITION_Y      00004e20
+EV_KEY       BTN_TOUCH              DOWN
+EV_SYN       SYN_REPORT             00000000
+EV_ABS       ABS_MT_TRACKING_ID     ffffffff
+EV_KEY       BTN_TOUCH              UP
+EV_SYN       SYN_REPORT             00000000

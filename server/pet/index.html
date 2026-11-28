@@ -1,0 +1,1060 @@
+<!doctype html>
+<!--
+  rearpet - 小米背屏宠物
+
+  素材署名 / Asset attribution
+  ------------------------------------------------------------
+  本页面的角色美术素材采用 CC BY-NC-SA 4.0 授权：
+    角色原案「溟月」  上善无形
+    女仆版形象        ZipZipPipe
+    Q 版形象          这个刀子真甜
+
+  - 必须署名（BY）       保留这些作者信息
+  - 不得商用（NC）       不可用于商业目的
+  - 相同方式共享（SA）    修改后必须以 CC BY-NC-SA 4.0 分发
+
+  完整文本见同目录 CREDITS.txt，或
+  https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+  程序代码采用 MIT（见仓库根目录 LICENSE）。
+  本项目与小米、DeepSeek 无关联，不代表任何官方授权。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>rearpet · 素材 CC BY-NC-SA 4.0 · 上善无形 / ZipZipPipe / 这个刀子真甜</title>
+<link rel="icon" href="data:,">
+<style>
+  *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+  html,body{width:100%;height:100%;overflow:hidden;background:#05070d;
+    touch-action:none;overscroll-behavior:none;}
+  body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;user-select:none;}
+
+  #stage{position:fixed;inset:0;overflow:hidden;
+    background:radial-gradient(120% 95% at 66% 38%,#1b2842 0%,#0c1424 52%,#05070d 100%);}
+
+  /* 地面 */
+  #ground{position:absolute;left:0;right:0;bottom:0;height:24%;
+    background:linear-gradient(to bottom,rgba(90,130,200,0) 0%,rgba(60,95,160,.18) 55%,rgba(38,66,124,.40) 100%);}
+  #horizon{position:absolute;left:30%;right:0;bottom:24%;height:1px;opacity:.55;
+    background:linear-gradient(to right,rgba(150,190,255,0),
+      rgba(150,190,255,.22) 26%,rgba(150,190,255,.05) 46%,
+      rgba(150,190,255,.05) 74%,rgba(150,190,255,.22) 92%,rgba(150,190,255,0));}
+
+  /* 干活时的小打字提示 */
+  #typing{position:absolute;left:44px;bottom:74px;display:none;gap:4px;}
+  #typing i{display:block;width:5px;height:5px;border-radius:50%;background:#a9d4ff;
+    opacity:.3;animation:tick .9s ease-in-out infinite;}
+  #typing i:nth-child(2){animation-delay:.15s}
+  #typing i:nth-child(3){animation-delay:.3s}
+  @keyframes tick{
+    0%,100%{opacity:.25;transform:translateY(0);}
+    50%{opacity:1;transform:translateY(-3px);}
+  }
+  .state-working #typing{display:flex;}
+
+  /* 身后的光 */
+  #glow{position:absolute;left:65.15%;bottom:26%;width:400px;height:400px;
+    margin-left:-200px;margin-bottom:-200px;border-radius:50%;pointer-events:none;
+    background:radial-gradient(50% 50% at 50% 50%,rgba(96,150,255,.20),rgba(60,110,220,.07) 45%,rgba(0,0,0,0) 70%);}
+
+  /* 宠物锚点：可见区中心，bottom-center */
+  #petwrap{position:absolute;left:65.15%;bottom:22%;width:0;height:0;z-index:5;}
+
+  #shadow{position:absolute;left:-41px;bottom:-4px;width:82px;height:15px;
+    border-radius:50%;
+    background:radial-gradient(50% 50% at 50% 50%,rgba(120,170,255,.45),rgba(0,0,0,0) 72%);
+    animation:shadowPulse 3.2s ease-in-out infinite;}
+
+  /* 306 的 4/10 ≈ 122 css，物理≈343px，与原画 340px 基本 1:1，不发虚 */
+  /* 三层叠加：
+     #squash = 呼吸 / 状态动画（始终在跑）
+     #react  = 戳的反应（叠加在上面，恒等变换起止，不与下层打架）
+     #pet    = 零宽锚点，承载图片和气泡 */
+  #squash{position:absolute;left:0;bottom:0;width:0;height:122px;
+    transform-origin:50% 100%;animation:bob 3.2s ease-in-out infinite;}
+  #react{position:absolute;left:0;bottom:0;width:0;height:122px;
+    transform-origin:50% 100%;}
+  #pet{position:absolute;left:0;bottom:0;width:0;height:122px;}
+
+  .view{position:absolute;bottom:0;left:0;height:100%;width:auto;max-width:none;
+    transform:translateX(-50%);opacity:0;transition:opacity .07s linear;
+    pointer-events:none;user-select:none;-webkit-user-drag:none;}
+  /* 走路用视频抽出来的真帧序列（8 帧循环，12fps）。
+     图里有羽化留白，所以单独放大一点，让角色高度和立绘一致。 */
+  /* 走路：24 帧精灵图（源 8 帧已去漂移 + 光流补帧），30fps 播。
+     原来只有 8 帧 / 12fps，身体在 60fps 平滑平移、腿却每 83ms 才变一次，
+     这个错配就是顿挫的来源。 */
+  #vWalk{
+    width:131px;height:131px;bottom:-5px;
+    background-image:url(img/walk_sheet24.webp);
+    background-size:3144px 131px;
+    background-position:0 0;
+    background-repeat:no-repeat;
+    animation:walkFrames .8s steps(24) infinite;
+    animation-play-state:paused;
+  }
+  #vWalk.on{opacity:1;animation-play-state:running;}
+  @keyframes walkFrames{
+    from{background-position:0 0;}
+    to  {background-position:-3144px 0;}
+  }
+  /* 待机循环：37 帧 / 12fps / 3.083s，和立绘同规格（角色 339 高、脚底贴画布底） */
+  #vIdle{
+    width:143.5px;height:122px;bottom:0;
+    background-image:url(img/idle_sheet.webp);
+    background-size:4449.4px 122px;
+    background-position:0 0;
+    background-repeat:no-repeat;
+    animation:idleFrames 2.583s steps(31) infinite;
+    animation-play-state:paused;
+  }
+  #vIdle.on{opacity:1;animation-play-state:running;}
+  @keyframes idleFrames{
+    from{background-position:0 0;}
+    to  {background-position:-4449.4px 0;}
+  }
+  /* 转身：10 帧真帧（源视频抠出来的「正面 -> 背面」）。
+     宽 143.5 = 400/340 × 122，和立绘同一规格（角色填满画布高），
+     所以位置/大小跟 front/side/back 完全对齐，切换时不会跳。
+     正着播 = 转过去，倒着播 = 转回来；帧由 JS 推进（要能反向、要知道什么时候播完）。 */
+  /* 转身：21 帧（源视频 24fps，0.98~1.87s：她自己先站定、再转、收在背面）。
+     首帧和 front.png 姿势几乎重合，所以从静止进来只需要一点点淡入；
+     转完**不切 back.png**，直接把这层的最后一帧当作"背面"（turnHeld 标记），
+     于是"转过去"根本没有接缝。往回转就是倒放同一张图。 */
+  #vTurn{
+    width:143.5px;height:122px;bottom:0;
+    background-image:url(img/turn_sheet.webp);
+    background-size:3014.1px 122px;
+    background-position:0 0;
+    background-repeat:no-repeat;
+    transition:opacity .12s linear;
+  }
+
+  /* 矢量眼睑（眨眼）：只在正面视图生效，画在图片上方，坐标与母版 255×340 同系 */
+  #lids{position:absolute;bottom:0;left:0;height:100%;width:auto;max-width:none;
+    transform:translateX(-50%);opacity:0;pointer-events:none;
+    transition:opacity .015s linear;}
+  #lids.on{opacity:1;}
+
+  .view.on{opacity:1;}
+  .view.mirror{transform:translateX(-50%) scaleX(-1);}
+
+  /* 头部层：同一张图再叠一层，只保留上半（头+长发的上部），
+     用渐变遮罩在脖颈处软化；绕脖子小幅转动，配下面的全身图补住接缝。
+     用独立的 rotate 属性，不和居中的 translateX 打架。 */
+  .view.head{
+    -webkit-mask-image: linear-gradient(to bottom,
+        rgba(0,0,0,1) 0%, rgba(0,0,0,1) 52%, rgba(0,0,0,.55) 62%, rgba(0,0,0,0) 72%);
+            mask-image: linear-gradient(to bottom,
+        rgba(0,0,0,1) 0%, rgba(0,0,0,1) 52%, rgba(0,0,0,.55) 62%, rgba(0,0,0,0) 72%);
+    transform-origin: 50% 64%;
+    rotate: 0deg;
+    animation: headSway 4.4s ease-in-out infinite;
+  }
+  @keyframes headSway{
+    0%,100%{rotate:0deg;}
+    32%{rotate:-1.7deg;}
+    68%{rotate:1.3deg;}
+  }
+
+  /* 头部按状态有自己的节奏：和身体错开相位，才不像一个整体 */
+  .state-working .view.head{animation-duration:2.1s;}
+  .state-waiting .view.head{animation:headHop .92s cubic-bezier(.3,1.5,.45,1) infinite;}
+  @keyframes headHop{
+    0%,100%{rotate:0deg;}
+    46%{rotate:-2.6deg;}
+  }
+  .state-error .view.head{animation:headShake .46s ease-in-out infinite;}
+  @keyframes headShake{
+    0%,100%{rotate:0deg;}
+    25%{rotate:-2.2deg;}
+    75%{rotate:2.2deg;}
+  }
+  .state-done .view.head{animation:headCheer .6s ease-in-out 3;}
+  @keyframes headCheer{
+    0%,100%{rotate:0deg;}
+    32%{rotate:-3deg;}
+    68%{rotate:2.4deg;}
+  }
+  .state-offline .view.head{animation:none;}
+  #petwrap.walking .view.head{animation:headWalk .5s ease-in-out infinite;}
+  @keyframes headWalk{
+    0%,100%{rotate:0deg;}
+    42%{rotate:-2.6deg;}
+    72%{rotate:1.4deg;}
+  }
+
+  /* 走路：用视频真帧，CSS 不再额外颠簸（避免和帧里的动作打架） */
+  #petwrap.walking #squash{animation:none;}
+  #petwrap.walking #shadow{animation:shadowWalk .67s ease-in-out infinite;}
+  @keyframes shadowWalk{
+    0%,100%{transform:scale(1);opacity:.5;}
+    50%{transform:scale(.84);opacity:.3;}
+  }
+
+  /* 触摸命中区：#pet 是零宽锚点，图片又禁了指针事件，必须单给一块透明可点区域 */
+  #hit{position:absolute;left:-54px;bottom:-8px;width:108px;height:136px;
+    background:transparent;cursor:pointer;touch-action:none;}
+
+  /* 拖拽中：暂停待机动画、身子微微倾斜、影子淡掉（表示被拎起来了） */
+  #petwrap.dragging #squash{animation:none !important;transform:scale(1.02,.97) rotate(-2.5deg);}
+  #petwrap.dragging #shadow{animation:none !important;opacity:.16;transform:scale(.82);}
+  #petwrap.dragging #hit{cursor:grabbing;}
+  /* 松手回弹：只在这一刻启用过渡，拖拽跟手时不要过渡 */
+  #petwrap.settling{transition:transform .38s cubic-bezier(.34,1.45,.64,1);}
+
+  /* ---------- 基础动画 ---------- */
+  @keyframes bob{
+    0%,100%{transform:translateY(0) scale(1,1) rotate(0deg);}
+    50%{transform:translateY(-3px) scale(1.006,.994) rotate(-.7deg);}
+  }
+  @keyframes shadowPulse{
+    0%,100%{transform:scale(1);opacity:.52;}
+    50%{transform:scale(.9);opacity:.34;}
+  }
+
+  /* 气泡 */
+  #bubble{position:absolute;left:0;top:-4px;transform:translate(-50%,-100%) scale(.6);
+    width:max-content;max-width:170px;
+    padding:4px 9px;border-radius:11px;font-size:14px;font-weight:800;line-height:1;
+    background:#fff;color:#16233d;opacity:0;
+    transition:opacity .18s ease,transform .22s cubic-bezier(.34,1.3,.64,1);
+    white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.5);}
+  #bubble::after{content:"";position:absolute;left:13px;bottom:-5px;width:9px;height:9px;
+    background:#fff;transform:rotate(45deg);border-radius:2px;}
+  #bubble.show{opacity:1;transform:translate(-50%,-100%) scale(1);}
+  #bubble.jump{animation:bubbleJump .7s ease-in-out infinite;}
+  @keyframes bubbleJump{
+    0%,100%{transform:translate(-50%,-100%) translateY(0);}
+    50%{transform:translate(-50%,-100%) translateY(-5px);}
+  }
+  /* 说话模式：深色气泡、浅色字、可换行 */
+  #bubble.say{background:rgba(14,24,42,.95);color:#dbe9ff;font-weight:600;font-size:10.5px;
+    line-height:1.4;padding:5px 8px;max-width:168px;white-space:normal;text-align:left;
+    border-radius:9px;border:1px solid rgba(120,170,255,.38);
+    box-shadow:0 5px 16px rgba(0,0,0,.6);}
+  #bubble.say::after{background:rgba(14,24,42,.95);border-right:1px solid rgba(120,170,255,.38);
+    border-bottom:1px solid rgba(120,170,255,.38);}
+
+  /* 星光 */
+  #sparkles{position:absolute;left:-85px;bottom:-15px;width:170px;height:160px;
+    opacity:0;pointer-events:none;transition:opacity .2s;}
+  #sparkles.on{opacity:1;}
+  .sp{position:absolute;width:7px;height:7px;border-radius:50%;background:#ffe9a8;
+    box-shadow:0 0 9px 2px rgba(255,220,130,.8);}
+
+  /* ================= 状态 ================= */
+
+  /* working：快速有节奏的点头 + 蓝色描边光 */
+  .state-working #squash{animation:bobFast .58s ease-in-out infinite;}
+  @keyframes bobFast{
+    0%,100%{transform:translateY(0) rotate(-1.1deg) scale(1,1);}
+    50%{transform:translateY(-4px) rotate(1.1deg) scale(.995,1.005);}
+  }
+  .state-working #pet img{filter:drop-shadow(0 0 6px rgba(110,175,255,.65));}
+
+  /* waiting：跳 + 感叹号 */
+  .state-waiting #squash{animation:jump .92s cubic-bezier(.3,1.5,.45,1) infinite;}
+  @keyframes jump{
+    0%,100%{transform:translateY(0) scale(1,1);}
+    16%{transform:translateY(-1px) scale(1.06,.94);}
+    46%{transform:translateY(-18px) scale(.97,1.03);}
+    74%{transform:translateY(0) scale(1.05,.95);}
+  }
+  .state-waiting #pet img{filter:drop-shadow(0 0 9px rgba(255,205,90,.8));}
+  .state-waiting #shadow{animation:shadowJump .92s cubic-bezier(.3,1.5,.45,1) infinite;}
+  @keyframes shadowJump{
+    0%,100%{transform:scale(1);opacity:.5;}
+    46%{transform:scale(.6);opacity:.2;}
+  }
+
+  /* error：发抖 + 去色 + × */
+  .state-error #squash{animation:shake .46s ease-in-out infinite;}
+  @keyframes shake{
+    0%,100%{transform:translateX(0) rotate(0deg);}
+    25%{transform:translateX(-3px) rotate(-2.2deg);}
+    75%{transform:translateX(3px) rotate(2.2deg);}
+  }
+  .state-error #pet img{filter:grayscale(1) brightness(.8) sepia(.25) hue-rotate(-25deg) drop-shadow(0 0 8px rgba(255,80,100,.65));}
+
+  /* done：蹦跶三下 + 星光 */
+  .state-done #squash{animation:cheer .6s ease-in-out 3;}
+  @keyframes cheer{
+    0%,100%{transform:translateY(0) rotate(0deg);}
+    30%{transform:translateY(-13px) rotate(-6deg) scale(1.03);}
+    65%{transform:translateY(-3px) rotate(6deg);}
+  }
+  .state-done #pet img{filter:drop-shadow(0 0 8px rgba(255,225,150,.6));}
+
+  /* offline：灰掉、静止 */
+  .state-offline #squash{animation:none;}
+  .state-offline #pet img{filter:grayscale(1) brightness(.62);opacity:.5;}
+  .state-offline #shadow{animation:none;opacity:.18;}
+  .state-offline #bubble{display:none;}
+
+  /* lost（链路断了→自主模式）：还能动，只是没精神 */
+  .state-lost #pet img{filter:saturate(.75) brightness(.9);}
+
+  /* ---------- 戳的反应 ---------- */
+  /* 发呆：被戳醒，先压再弹 */
+  /* ---------- 戳的反应（叠在 #react 层，恒等变换起止，不打断下面的呼吸） ----------
+     统一加「预备动作」：先朝反方向微微蓄力，再爆发，收尾回稳。 */
+
+  /* 被戳醒：蓄力 → 弹起 → 落稳 */
+  .rx-startle #react{animation:startle .78s cubic-bezier(.34,1.3,.5,1);}
+  @keyframes startle{
+    0%   {transform:scale(1,1) translateY(0);}
+    13%  {transform:scale(1.045,.955) translateY(1px);}   /* 预备：压下去 */
+    34%  {transform:scale(.945,1.065) translateY(-10px);} /* 弹起 */
+    56%  {transform:scale(1.025,.978) translateY(0);}
+    74%  {transform:scale(.995,1.005) translateY(-3px);}
+    88%  {transform:scale(1.006,.994) translateY(0);}
+    100% {transform:scale(1,1) translateY(0);}
+  }
+
+  /* 连跳两下 */
+  .rx-hop #react{animation:hop .95s cubic-bezier(.35,1.15,.5,1);}
+  @keyframes hop{
+    0%   {transform:translateY(0) scale(1,1);}
+    12%  {transform:translateY(0) scale(1.055,.94);}      /* 预备：蹲 */
+    32%  {transform:translateY(-15px) scale(.97,1.04);}
+    50%  {transform:translateY(0) scale(1.045,.955);}
+    66%  {transform:translateY(-7px) scale(.99,1.01);}
+    82%  {transform:translateY(0) scale(1.02,.98);}
+    100% {transform:translateY(0) scale(1,1);}
+  }
+
+  /* 歪头看你 */
+  .rx-lean #react{animation:lean .95s cubic-bezier(.4,0,.3,1);}
+  @keyframes lean{
+    0%   {transform:rotate(0);}
+    14%  {transform:rotate(2.5deg);}                      /* 预备：反向 */
+    44%  {transform:rotate(-8deg);}
+    70%  {transform:rotate(-5deg);}
+    88%  {transform:rotate(-1deg);}
+    100% {transform:rotate(0);}
+  }
+
+  /* 打个激灵 */
+  .rx-shiver #react{animation:shiver .55s linear;}
+  @keyframes shiver{
+    0%   {transform:translateX(0);}
+    8%   {transform:translateX(2px);}                     /* 预备：反向 */
+    20%  {transform:translateX(-3.2px) rotate(-1deg);}
+    36%  {transform:translateX(3.2px) rotate(1deg);}
+    52%  {transform:translateX(-2.4px);}
+    68%  {transform:translateX(2.4px);}
+    84%  {transform:translateX(-1px);}
+    100% {transform:translateX(0);}
+  }
+
+  /* 转个身（配合 JS 在中途切到背面图） */
+  .rx-spin #react{animation:spin .95s cubic-bezier(.4,0,.3,1);}
+  @keyframes spin{
+    0%   {transform:scaleX(1);}
+    16%  {transform:scaleX(.86);}                          /* 预备：侧一点 */
+    48%  {transform:scaleX(.16) scaleY(1.025);}
+    78%  {transform:scaleX(.9) scaleY(1.005);}
+    100% {transform:scaleX(1);}
+  }
+
+  /* 收工：蹭你一下 */
+  .rx-nuzzle #react{animation:nuzzle .85s cubic-bezier(.4,0,.3,1);}
+  @keyframes nuzzle{
+    0%,100%{transform:rotate(0) translateX(0);}
+    14%   {transform:rotate(1.5deg) translateX(2px);}       /* 预备：反向 */
+    34%   {transform:rotate(-4.5deg) translateX(-3px);}
+    62%   {transform:rotate(4.5deg) translateX(3px);}
+    84%   {transform:rotate(-1deg) translateX(0);}
+  }
+
+  /* 等你：松口气 */
+  .rx-soothe #react{animation:soothe 1s cubic-bezier(.4,0,.3,1);}
+  @keyframes soothe{
+    0%   {transform:scale(1,1);}
+    12%  {transform:scale(.985,1.015);}                     /* 预备：先收一点 */
+    40%  {transform:scale(1.03,.965) translateY(1px);}
+    68%  {transform:scale(.978,1.028) translateY(2px);}
+    88%  {transform:scale(1.004,.996);}
+    100% {transform:scale(1,1);}
+  }
+
+  /* 出错：委屈地缩一下 */
+  .rx-hurt #react{animation:hurt 1.05s cubic-bezier(.4,0,.3,1);}
+  @keyframes hurt{
+    0%   {transform:rotate(0) translateY(0);}
+    12%  {transform:rotate(1.5deg);}                        /* 预备 */
+    30%  {transform:rotate(-3.8deg) translateY(2px) scale(.985,.995);}
+    60%  {transform:rotate(3.8deg) translateY(2px);}
+    82%  {transform:rotate(-1.2deg) translateY(0);}
+    100% {transform:rotate(0) translateY(0);}
+  }
+  /* 干活：只瞥你一眼（切侧面再切回，由 JS 控制视图） */
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="ground"></div>
+  <div id="horizon"></div>
+  <div id="glow"></div>
+
+  <div id="petwrap" class="state-idle">
+    <div id="shadow"></div>
+    <div id="squash">
+      <div id="react">
+        <div id="pet">
+          <div id="bubble"></div>
+          <div id="sparkles"></div>
+          <div id="typing"><i></i><i></i><i></i></div>
+          <div id="hit"></div>
+          <img id="vFront" class="view body on" src="img/front.png" alt="">
+          <img id="vSide"  class="view body"    src="img/side.png"  alt="">
+          <img id="vBack"  class="view body"    src="img/back.png"  alt="">
+          <img id="hFront" class="view head on" src="img/front.png" alt="">
+          <img id="hSide"  class="view head"    src="img/side.png"  alt="">
+          <img id="hBack"  class="view head"    src="img/back.png"  alt="">
+          <div id="vWalk" class="view walk"></div>
+          <div id="vTurn" class="view turn"></div>
+          <div id="vIdle" class="view idle"></div>
+          <svg id="lids" viewBox="0 0 255 340" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <linearGradient id="lidSkin" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%"   stop-color="#fbefea"/>
+                <stop offset="70%"  stop-color="#fbe9e3"/>
+                <stop offset="100%" stop-color="#f7d9d1"/>
+              </linearGradient>
+            </defs>
+            <!-- 左眼：圆角矩形盖住眼部包围盒；闭合睫毛画成「中间粗两头尖」的梭形 -->
+            <rect x="66" y="138" width="43" height="35" rx="13" fill="url(#lidSkin)"/>
+            <path d="M68.5,157.5 Q87.5,162 106.5,157.5 Q87.5,171 68.5,157.5 Z" fill="#0d0d14"/>
+            <!-- 右眼 -->
+            <rect x="137" y="138" width="43" height="35" rx="13" fill="url(#lidSkin)"/>
+            <path d="M140.5,157.5 Q158.5,162 176.5,157.5 Q158.5,171 140.5,157.5 Z" fill="#0d0d14"/>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* 这个页面有两种来源：
+   - http://127.0.0.1:8080/pet/index.html  电脑上的桥接服务直接提供（同源）
+   - http://127.0.0.1:809x/index.html      APK 内置副本，由 app 自己的本地服务提供
+   资产一律用相对路径；桥接服务地址按端口判断，内置副本会连 8080 上的电脑服务。
+   拔掉 USB 时 8080 连不上，页面就退化成纯本地宠物，插回去自动恢复。 */
+var BRIDGE = (location.port === '8080') ? '' : 'http://127.0.0.1:8080';
+window.BRIDGE = BRIDGE;
+
+/* 页面错误上报：出错时发到服务端，方便在真机上排查（连不上就算了，别抛未捕获异常） */
+window.onerror = function(msg, src, line, col){
+  try {
+    fetch(BRIDGE + '/err?m=' + encodeURIComponent(msg + ' @' + line + ':' + col))
+      .catch(function(){});
+  } catch(e){}
+  return false;
+};
+</script>
+<script>
+(function(){
+  var pet      = document.getElementById('pet');
+  var bubble   = document.getElementById('bubble');
+  var sparkles = document.getElementById('sparkles');
+  var wrap     = document.getElementById('petwrap');
+  var hit      = document.getElementById('hit');
+  var views    = {
+    front: [document.getElementById('vFront'), document.getElementById('hFront')],
+    side:  [document.getElementById('vSide'),  document.getElementById('hSide')],
+    back:  [document.getElementById('vBack'),  document.getElementById('hBack')],
+    // 转身层。注意：**只能挂在一个 key 上**。
+    // 之前把同一个元素同时放进 'turn' 和 'turnBack' 两个 key，
+    // setView 会按 key 顺序逐个 toggle，后面的 key 把前面的 on 覆盖掉，
+    // 结果播动画时这层是 opacity:0 —— 表现为「点一下宠物就消失了」。
+    // 现在用「curView='turn' + turnHeld 标记是否停在最后一帧」来表达两种状态。
+    turn:  [document.getElementById('vTurn')],
+    idle:  [document.getElementById('vIdle')],   // 空闲时播真循环（呼吸/眨眼/头发飘）
+    walk:  []                                  // 走路时把所有立绘层关掉，只留 vWalk
+  };
+
+  function setMirror(on){
+    views.side.forEach(function(el){ el.classList.toggle('mirror', !!on); });
+    if (vWalk) vWalk.classList.toggle('mirror', !!on);
+  }
+
+  /* ---------- 走路精灵图（源视频 8 帧 → 去漂移 + 光流补到 24 帧） ---------- */
+  var vWalk = document.getElementById('vWalk');
+  // 提前把精灵图拉进缓存并解码，避免第一次走路时卡一下
+  (function(){
+    var im = new Image();
+    im.src = 'img/walk_sheet24.webp';
+    if (im.decode) im.decode().catch(function(){});
+  })();
+
+  function startWalkAnim(){
+    if (!vWalk) return;
+    setView('walk');                 // 关键：先关掉正面/侧面立绘，否则会和走路帧叠成两个她
+    vWalk.classList.add('on');
+  }
+
+  /* ---------- 待机循环（31 帧 / 12fps / 2.583s） ----------
+     循环点不是硬切：我算了她整段 24fps 的姿势差，挑"又回到开局姿势"的那一帧当结尾，
+     所以末帧→首帧这一步的差（15.3）落在正常相邻帧差（4.8~17.5）区间里，接得上。
+     只在 state=idle 时用这一层；其它正面状态还是用立绘（那几张带头部小动画）。 */
+  var vIdle = document.getElementById('vIdle');
+
+  /** "站着"该用哪一层：闲着就播真循环，其它状态用立绘 */
+  function frontView(){ return cur === 'idle' ? 'idle' : 'front'; }
+
+  function stopWalkAnim(){
+    if (vWalk) vWalk.classList.remove('on');
+    setView(frontView());
+  }
+
+  /* ---------- 转身动画（21 帧，从视频逐帧抠像而来） ----------
+     源视频是「正面 -> 慢慢转过去 -> 背面」，按 12fps 抽帧后每帧 0.062s。
+     正着播 = 转过去，倒着播 = 转回来；一个 /turn/ 目录都没多占，只有一张精灵图。 */
+  var vTurn = document.getElementById('vTurn');
+  var TURN_N = 21;
+  var TURN_STEP = 143.5;      // 每帧在 CSS 里的宽度（400/340×122）
+  var TURN_MS = 875;          // 21 帧 / 24fps；太短会显得急，太长像慢动作
+  var turnBusy = false;
+  var turnHeld = false;       // 转身层停在最后一帧（= 用视频的背面当"背面"）
+  (function(){
+    var im = new Image();
+    im.src = 'img/turn_sheet.webp';
+    if (im.decode) im.decode().catch(function(){});
+  })();
+
+  /** 转身到 target（'front' 或 'back'）。
+   *  - 转到 'back'：播完**停在转身层的最后一帧**（turnHeld=true），不切 back.png
+   *    —— 那一帧本来就是同源视频的背面，切换零接缝；
+   *  - 转到 'front'：从停住那帧倒放回第一帧，再切回 front.png。
+   *  姿势对不上（比如现在在侧脸）就直接切图，不硬转。 */
+  function turnTo(target, done){
+    var atFront = curView === 'front' || curView === 'idle';
+    var atBack  = (curView === 'back') || (curView === 'turn' && turnHeld);
+    // 正在转的时候**不要**打断：以前这里不管 turnBusy 就直接 setView(target)，
+    // 于是"转回来"的途中只要有一次重复调用（或者别的地方调 setView），
+    // 画面就会瞬间跳到静止立绘 —— 看着就是"还没转完就闪一下站定"。
+    if (turnBusy) return;
+    if (!vTurn || (target === 'back' ? !atFront : !atBack)){
+      turnHeld = false;
+      setView(target);
+      if (done) done();
+      return;
+    }
+    turnBusy = true;
+    setView('turn');
+    var dir = target === 'back' ? 1 : -1;
+    var dur = TURN_MS;
+    var t0 = null;
+    var last = null;
+    function step(now){
+      if (t0 === null){ t0 = now; last = now; }
+      // 时间基准修正：背屏休眠/页面被 Chromium 节流时，rAF 可能一停就是几百毫秒。
+      // 不修正的话，恢复渲染那一刻 p 会直接跳到 1 —— 表现为"还没转完就闪到站定"。
+      // 这里把冻结掉的时长从进度里扣掉，于是"接着播"而不是"跳到结尾"。
+      if (now - last > 200) t0 += (now - last);
+      last = now;
+      var p = Math.min(1, (now - t0) / dur);
+      var i = Math.min(TURN_N - 1, Math.floor(p * TURN_N));
+      var f = dir > 0 ? i : (TURN_N - 1 - i);
+      vTurn.style.backgroundPosition = (-f * TURN_STEP) + 'px 0';
+      if (p < 1) requestAnimationFrame(step);
+      else {
+        turnBusy = false;
+        if (dir > 0){
+          turnHeld = true;               // 停在最后一帧，继续用这一层当"背面"
+        } else {
+          turnHeld = false;
+          setView(frontView());
+        }
+        console.log('turn done -> ' + (dir > 0 ? 'turnHeld' : 'front'));
+        if (done) done();
+      }
+    }
+    requestAnimationFrame(step);
+  }
+
+  /** 原地转一圈：正面 -> 背面 -> 正面（替代原来 scaleX 压扁的假转身） */
+  function spinAround(){
+    turnTo('back', function(){
+      clearTimeout(viewTimer);
+      viewTimer = setTimeout(function(){ turnTo('front'); }, 140);
+    });
+  }
+
+  var cur = '__init';
+  var curView = 'front';
+  var lastPoke = 0;
+  var rxTimer = null;
+  var viewTimer = null;
+  var qs = new URLSearchParams(location.search);
+  var PREVIEW = qs.has('state');   // 预览模式：固定状态、不轮询
+  var STILL   = qs.has('still');   // 预览模式：不走动、不转头，方便逐帧对比
+
+  function setView(name){
+    if(curView === name) return;
+    curView = name;
+    if (name !== 'turn') turnHeld = false;   // 切去别的视图就不再算"停在背面"
+    Object.keys(views).forEach(function(k){
+      views[k].forEach(function(el){ el.classList.toggle('on', k === name); });
+    });
+  }
+
+  /* ---------- 台词（按人设：自称「本鲸」；白饭=Token） ---------- */
+  var USER = '主人';      // ← 改成你怎么称呼它 / 它怎么称呼你，就这一处
+  var LINES = {
+    idle:    ['唔…干嘛呀','本鲸在呢','（被戳醒）没、没睡！', USER + '你别乱戳','摸一下要收钱的哦', USER + '～'],
+    working: ['忙着呢','等下嘛','本鲸在想事情…','（瞄了一眼）别催','快了快了','再想想…'],
+    waiting: ['呜…你可算来了','快看快看','本鲸等好久啦','就等你点个头','这里这里！'],
+    error:   ['呜…搞砸了','不是本鲸的错…吧','白饭…再加点白饭','别看我','呜……'],
+    done:    ['搞定啦！','快夸我','本鲸要去吃饭了','嘿嘿嘿','怎么样怎么样'],
+    annoyed: ['别戳了！','再戳本鲸要生气了','本鲸的胸鳍不是按钮啊','哼（转过身）', USER + '你够了']
+  };
+
+  var lastLine = '';
+  function pick(arr){
+    var s = arr[(Math.random() * arr.length) | 0];
+    if (arr.length > 1 && s === lastLine) s = arr[(Math.random() * arr.length) | 0];
+    lastLine = s;
+    return s;
+  }
+
+  var statusText = null, statusJump = false, sayTimer = null;
+  var lastCmdId = 0;
+
+  function paintBubble(text, jumping, isSay){
+    if(!text){ bubble.classList.remove('show','jump','say'); return; }
+    bubble.textContent = text;
+    bubble.classList.toggle('say', !!isSay);
+    bubble.classList.toggle('jump', !!jumping && !isSay);
+    bubble.classList.add('show');
+  }
+
+  function setStatus(text, jumping){
+    statusText = text;
+    statusJump = !!jumping;
+    if(!sayTimer || !bubble.classList.contains('say')) paintBubble(text, jumping, false);
+  }
+
+  function say(text){
+    paintBubble(text, false, true);
+    clearTimeout(sayTimer);
+    sayTimer = setTimeout(function(){
+      sayTimer = null;
+      if(statusText) paintBubble(statusText, statusJump, false);
+      else paintBubble(null);
+    }, 2300);
+  }
+
+  function statusFor(s){
+    if(s === 'waiting') return '！';
+    if(s === 'error')   return '×';
+    if(s === 'done')    return '✓';
+    return null;
+  }
+
+  function makeSparkles(){
+    sparkles.innerHTML = '';
+    for(var i=0;i<7;i++){
+      var d = document.createElement('div');
+      d.className = 'sp';
+      d.style.left = (6 + Math.random()*88) + '%';
+      d.style.top  = (4 + Math.random()*66) + '%';
+      d.style.animationDelay = (Math.random()*.5) + 's';
+      sparkles.appendChild(d);
+    }
+  }
+
+  var STATE_CLASSES = ['state-idle','state-working','state-waiting','state-error',
+                       'state-done','state-offline','state-lost'];
+  function setStateClass(s){
+    for (var i = 0; i < STATE_CLASSES.length; i++) wrap.classList.remove(STATE_CLASSES[i]);
+    wrap.classList.add('state-' + s);
+  }
+
+  function applyState(s){
+    if(s === cur) return;
+    cur = s;
+    setStateClass(s);
+    if (s !== 'idle' && typeof stopWalk === 'function' && !drag) stopWalk();
+    sparkles.classList.toggle('on', s === 'done');
+    if(s === 'done') makeSparkles();
+    setStatus(statusFor(s), s === 'waiting' || s === 'error');
+    if(s !== 'working') setView(frontView());
+  }
+
+  var RX_CLASSES = ['rx-startle','rx-hop','rx-lean','rx-shiver','rx-spin',
+                    'rx-nuzzle','rx-soothe','rx-hurt'];
+  var RX_DUR = { startle:820, hop:990, lean:990, shiver:590, spin:990,
+                 nuzzle:890, soothe:1040, hurt:1090 };
+
+  function react(kind){
+    for (var i = 0; i < RX_CLASSES.length; i++) wrap.classList.remove(RX_CLASSES[i]);
+    void wrap.offsetWidth;                       // 强制重排以重启动画
+    if(!kind) return;
+
+    if(kind === 'spin'){                         // 真转身：正面 -> 背面 -> 正面
+      spinAround();
+    } else {
+      wrap.classList.add('rx-' + kind);
+    }
+
+    clearTimeout(rxTimer);
+    rxTimer = setTimeout(function(){
+      for (var j = 0; j < RX_CLASSES.length; j++) wrap.classList.remove(RX_CLASSES[j]);
+    }, RX_DUR[kind] || 1000);
+  }
+
+  /* 发呆时随机挑一个动作，避免每次戳都一模一样 */
+  var IDLE_RX = ['startle','hop','lean','shiver','spin'];
+  var lastRx = '';
+  function pickRx(){
+    var s = IDLE_RX[(Math.random() * IDLE_RX.length) | 0];
+    if(s === lastRx) s = IDLE_RX[(Math.random() * IDLE_RX.length) | 0];
+    lastRx = s;
+    return s;
+  }
+
+  function reactionFor(){
+    if(cur === 'working') return 'glance';
+    if(cur === 'waiting') return 'soothe';
+    if(cur === 'error')   return 'hurt';
+    if(cur === 'done')    return 'nuzzle';
+    return pickRx();
+  }
+
+  // 「干活时被戳 → 只瞥一眼」：切到侧面再切回来，不加任何多余动画
+  function glance(){
+    setView('side');
+    clearTimeout(viewTimer);
+    viewTimer = setTimeout(function(){ setView(frontView()); }, 420);
+  }
+
+  // 连戳计数：2.2 秒内戳到第 3 下，她就烦了
+  var pokeTimes = [];
+  // 本地戳完之后的一小段静默期，防止「本地戳 → 上报 → 轮询回来 → 又被戳」死循环
+  var suppressUntil = 0;
+
+  function poke(source){
+    if(cur === 'offline') return;          // 灰掉了，不理你
+
+    var now = Date.now();
+    pokeTimes = pokeTimes.filter(function(t){ return now - t < 2200; });
+    pokeTimes.push(now);
+    var annoyed = pokeTimes.length >= 3;
+
+    if(annoyed){
+      pokeTimes = [];
+      react('hurt');
+      turnTo('back');                      // 真的转过身去（不再是硬切背面图）
+      clearTimeout(viewTimer);
+      viewTimer = setTimeout(function(){ turnTo('front'); }, 1500);
+      say(pick(LINES.annoyed));
+    } else {
+      var kind = reactionFor();
+      if(kind === 'glance') glance();
+      else react(kind);
+      say(pick(LINES[cur] || LINES.idle));
+    }
+
+    if(source !== 'remote'){
+      suppressUntil = Date.now() + 1500;
+      fetch(BRIDGE + '/poke')
+        .then(function(r){ return r.json(); })
+        .then(function(j){ if(j && j.pokeAt) lastPoke = j.pokeAt; })
+        .catch(function(){});
+    }
+  }
+
+  window.__poke = poke;
+  window.__setState = applyState;
+  window.__setSay  = say;
+  window.__rx      = react;      // 调试/预览用：直接触发指定动作
+
+  /* ---------- 眨眼（矢量眼睑，快开快合） ---------- */
+  var lids = document.getElementById('lids');
+  var blinkLock = 0;
+
+  function blink(ms){
+    if (curView !== 'front') return;            // 只在正面做
+    var now = Date.now();
+    if (now - blinkLock < 350) return;
+    blinkLock = now;
+    lids.classList.add('on');
+    setTimeout(function(){ lids.classList.remove('on'); }, ms || 170);
+  }
+  window.__blink = blink;
+
+  function scheduleBlink(){
+    setTimeout(function(){
+      if (curView === 'front' && !drag) blink(150 + Math.random() * 60);  // 150~210ms
+      scheduleBlink();
+    }, 3200 + Math.random() * 4200);
+  }
+  scheduleBlink();
+
+  /* ---------- 拖拽 ---------- */
+  var pos  = { x: 0, y: 0 };
+  var drag = null;
+
+  function applyPos(){
+    wrap.style.transform = 'translate(' + pos.x.toFixed(1) + 'px,' + pos.y.toFixed(1) + 'px)';
+  }
+
+  function clampPos(){
+    var W = window.innerWidth, H = window.innerHeight;
+    var baseX = W * 0.6515;
+    var half  = 46;                                  // 角色半宽（CSS px）
+    var minX  = (W * 0.303 + half) - baseX;          // 左边界 = 摄像头带右缘
+    var maxX  = (W - half) - baseX;                  // 右边界 = 屏幕右缘
+    pos.x = Math.min(maxX, Math.max(minX, pos.x));
+    var minY = -Math.round(H * 0.30);                // 最多提起来 30% 屏高
+    var maxY =  Math.round(H * 0.12);                // 最多压下去 12%
+    pos.y = Math.min(maxY, Math.max(minY, pos.y));
+  }
+
+  try {
+    var saved = JSON.parse(localStorage.getItem('rearpet.pos') || 'null');
+    if (saved && isFinite(saved.x)) { pos.x = saved.x; }
+  } catch (e) { }
+  pos.y = 0;
+  clampPos(); applyPos();
+
+  function endDrag(cancelled){
+    if (!drag) return;
+    var isTap = !cancelled && drag.moved < 8 && (Date.now() - drag.t) < 450;
+    drag = null;
+    wrap.classList.remove('dragging');
+    setView('front');
+
+    // 松手落回地面（只记住水平位置）
+    pos.y = 0;
+    clampPos();
+    wrap.classList.add('settling');
+    applyPos();
+    setTimeout(function(){ wrap.classList.remove('settling'); }, 420);
+
+    try { savePos(); } catch (e) { }
+    if (isTap) poke();
+  }
+
+  hit.addEventListener('pointerdown', function(e){
+    // 第二根手指落下 = 这是手势（背屏双指上/下滑切换官方背屏），
+    // 不是戳宠物。立刻放弃这次拖拽：既不跟着走，也不触发 poke。
+    if (!e.isPrimary) {
+      if (drag) { setMirror(false); endDrag(true); }
+      e.preventDefault();
+      return;
+    }
+    try { hit.setPointerCapture(e.pointerId); } catch (err) { }
+    stopWalk();                                      // 打断自主走动
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
+             ox: pos.x, oy: pos.y, t: Date.now(), moved: 0 };
+    wrap.classList.add('dragging');
+    e.preventDefault();
+  });
+
+  document.addEventListener('pointermove', function(e){
+    if (!drag || e.pointerId !== drag.id) return;
+    var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
+    drag.moved = Math.max(drag.moved, Math.abs(dx) + Math.abs(dy));
+    pos.x = drag.ox + dx;
+    pos.y = drag.oy + dy;
+    clampPos(); applyPos();
+    if (Math.abs(dx) > 10) {
+      setView('side');
+      setMirror(dx > 0); // 朝被拖的方向看
+    }
+    e.preventDefault();
+  }, { passive: false });
+
+  document.addEventListener('pointerup', function(e){
+    if (!drag) return;
+    setMirror(false);
+    endDrag(false);
+    e.preventDefault();
+  }, { passive: false });
+
+  document.addEventListener('pointercancel', function(){
+    if (!drag) return;
+    setMirror(false);
+    endDrag(true);
+  });
+
+  window.addEventListener('resize', function(){ clampPos(); applyPos(); });
+
+  /* ---------- 自主走动 ---------- */
+  var walking = false;
+  var walkToken = 0;
+  var walkStartedAt = 0;
+  var roamTimer = null;
+  var walkEndTimer = null;
+
+  function easeInOut(k){ return k < .5 ? 2*k*k : 1 - Math.pow(-2*k + 2, 2) / 2; }
+
+  function savePos(){
+    try { localStorage.setItem('rearpet.pos', JSON.stringify({ x: pos.x, y: 0 })); } catch (e) { }
+  }
+
+  function stopWalk(){
+    walkToken++;
+    clearTimeout(walkEndTimer);
+    walking = false;
+    walkStartedAt = 0;
+    wrap.classList.remove('walking');
+    // 过渡可能进行到一半：读一下实际位置，避免回弹跳变
+    try {
+      var m = getComputedStyle(wrap).transform;
+      if (m && m !== 'none') {
+        var mm = m.match(/matrix\(([^)]+)\)/);
+        if (mm) { var v = mm[1].split(','); pos.x = parseFloat(v[4]); }
+      }
+    } catch (e) { }
+    wrap.style.transition = '';
+    applyPos();
+    stopWalkAnim();
+    setMirror(false);
+  }
+
+  function walkTo(tx, done){
+    if (walking || drag) { if (done) done(); return; }
+    var sx = pos.x, dist = tx - sx;
+    if (Math.abs(dist) < 10) { if (done) done(); return; }
+
+    var tok = ++walkToken;
+    walking = true;
+    walkStartedAt = Date.now();
+    wrap.classList.add('walking');
+    startWalkAnim();                                  // 播真实走路帧
+    setMirror(dist > 0);   // 视频里她朝左，向右走才镜像
+
+    // 平移速度沿用原来 1px/24ms 的手感；精灵图循环是 24 帧/0.8s(30fps)，
+    // 严格对齐腿速得降到 31px/s 太慢，而长裙盖住脚、少量滑步看不出来。
+    var dur = Math.min(3600, Math.max(700, Math.abs(dist) * 24));
+    pos.x = tx;
+    clampPos();
+
+    // 位移交给 CSS 过渡（合成器执行），比 JS 每 16ms 改样式顺得多。
+    // 必须用 linear：腿是匀速循环的，任何缓动都会让起步愣一下、收尾蹭一段。
+    wrap.style.transition = 'transform ' + dur + 'ms linear';
+    wrap.style.transform  = 'translate(' + pos.x.toFixed(1) + 'px,0px)';
+
+    clearTimeout(walkEndTimer);
+    walkEndTimer = setTimeout(function(){
+      if (tok !== walkToken) return;
+      wrap.style.transition = '';
+      walking = false;
+      wrap.classList.remove('walking');
+      stopWalkAnim();
+      setMirror(false);
+      savePos();
+      if (done) done();
+    }, dur + 40);
+  }
+
+  function scheduleRoam(delay){
+    clearTimeout(roamTimer);
+    roamTimer = setTimeout(function(){
+      // 保险：走路若卡住超过 6 秒，强制收尾
+      if (walking && Date.now() - walkStartedAt > 6000) stopWalk();
+      if (cur === 'idle' && !drag && !walking &&
+          (curView === 'front' || curView === 'idle')) {
+        var W = window.innerWidth, baseX = W * 0.6515, half = 46;
+        var minX = (W * 0.303 + half) - baseX, maxX = (W - half) - baseX;
+        var tx = minX + Math.random() * (maxX - minX);
+        walkTo(tx, function(){ scheduleRoam(7000 + Math.random() * 9000); });
+        return;
+      }
+      scheduleRoam(4000);
+    }, delay);
+  }
+  if (!STILL) scheduleRoam(11000);
+  window.__walk = walkTo;          // 调试/预览用
+  window.__pos  = function(){ return pos.x; };
+  window.__noRoam = function(){ clearTimeout(roamTimer); return 'roam stopped'; };
+  window.__dbg  = function(){
+    return JSON.stringify({
+      walking: walking, x: pos.x,
+      inlineTr: wrap.style.transition,
+      inlineTf: wrap.style.transform,
+      computed: getComputedStyle(wrap).transform,
+      cls: wrap.className
+    });
+  };
+  window.__blinkNow = blink;
+
+  // 发呆时的小动作：偶尔转头看看侧面，再转回来
+  function idleFlourish(){
+    if (STILL) return;
+    if(cur === 'idle' && (curView === 'front' || curView === 'idle') && Math.random() < 0.4){
+      setView('side');
+      setTimeout(function(){ if(cur === 'idle') setView(frontView()); }, 1500 + Math.random()*1200);
+    }
+    setTimeout(idleFlourish, 12000 + Math.random()*13000);
+  }
+  setTimeout(idleFlourish, 9000);
+
+  /* 轮询桥接服务。连不上（拔了 USB / 电脑没开服务）就退化成纯本地宠物：
+     她自己漫游、眨眼、被戳也会反应，只是收不到 agent 状态。
+     连回来会在下一次成功时自动恢复，不需要重启页面。 */
+  var bridgeDown = false;
+  var pollGap = 800;
+
+  function poll(){
+    fetch(BRIDGE + '/status', {cache:'no-store'})
+      .then(function(r){ return r.json(); })
+      .then(function(j){
+        if(bridgeDown){ bridgeDown = false; pollGap = 800; }
+        applyState(j.state || 'idle');
+        if(j.pokeAt && j.pokeAt !== lastPoke){
+          lastPoke = j.pokeAt;
+          if(Date.now() > suppressUntil) poke('remote');
+        }
+        // 服务端下发的调试指令（免去 adb 传参的引号麻烦）
+        if(j.cmd && j.cmd.id !== lastCmdId){
+          lastCmdId = j.cmd.id;
+          try { eval(j.cmd.js); }
+          catch(err){ fetch(BRIDGE + '/err?m=' + encodeURIComponent('cmd:' + err)).catch(function(){}); }
+        }
+      })
+      .catch(function(){
+        if(!bridgeDown){
+          bridgeDown = true;
+          pollGap = 4000;          // 连不上就放慢重试，别每 0.8 秒空打一次
+          applyState('idle');      // 收不到状态了，别一直停在"干活中"
+        }
+      })
+      .finally(function(){ setTimeout(poll, pollGap); });
+  }
+
+  applyState(qs.get('state') || 'idle');
+  makeSparkles();
+  if (!PREVIEW) poll();
+  else setStatus(statusFor(qs.get('state')), qs.get('state') === 'waiting' || qs.get('state') === 'error');
+
+  /* 调试钩子：电脑上用桥接的 /cmd?js= 可以直接驱动页面（录屏验证动作时用） */
+  window.__pet = { turn: turnTo, view: setView, spin: spinAround, poke: poke };
+
+  /* 资产自检：启动 1.5s 后把关键元素的实际加载状态打到 logcat（tag=rearpet）。
+     APK 内置副本如果路径不对、或 file:// 下取不到图，这里能直接看出来。 */
+  setTimeout(function(){
+    try{
+      var ids = ['vFront','vSide','vBack','hFront','vWalk','vTurn'];
+      var parts = ids.map(function(id){
+        var e = document.getElementById(id);
+        if (!e) return id + ':missing';
+        if (e.tagName === 'IMG') return id + ':' + e.naturalWidth + 'x' + e.naturalHeight;
+        var bg = getComputedStyle(e).backgroundImage;
+        return id + ':bg=' + (bg && bg !== 'none' ? bg.slice(0, 46) : 'none');
+      });
+      console.log('ASSETS href=' + location.href + ' | ' + parts.join(' | '));
+    } catch(e){ console.log('ASSETS check failed ' + e); }
+  }, 1500);
+})();
+</script>
+</body>
+</html>

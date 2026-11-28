@@ -1,0 +1,190 @@
+# rearpet · 小米 17 Pro Max 背屏宠物
+
+在小米 17 Pro Max 的**妙享背屏**上养一只会动的宠物，它会跟着你电脑上的 AI 助手一起「上班」。
+
+<p align="center">
+  <img src="server/pet/img/front.png" width="180" alt="大肥鱼">
+</p>
+
+> ### 许可（务必先看）
+>
+> - **代码** → MIT（[LICENSE](LICENSE)）
+> - **角色美术** → **CC BY-NC-SA 4.0**（[LICENSE-ASSETS](LICENSE-ASSETS)）
+>
+> 角色美术的作者：**上善无形**（角色原案「溟月」）、**ZipZipPipe**（女仆版）、**这个刀子真甜**（Q 版）。
+>
+> 三条硬性要求，转载/修改/再分发都必须遵守：
+> **① 必须署名**（保留作者信息）· **② 不得商用** · **③ 修改后必须以相同的 CC BY-NC-SA 4.0 协议共享**
+>
+> 素材权利不在项目作者手上，所以**代码可以 MIT、素材不能**。想商用请自行替换
+> `server/pet/img/` 下的图（见 [docs/ASSETS.md](docs/ASSETS.md)）。
+>
+> 署名**跟着安装包走**：APK 内嵌 `assets/pet/CREDITS.txt`，页面 `<head>` 里也带完整署名，
+> 所以别人把 APK 转手发给第三人时，署名不会丢。
+
+
+> ⚠️ **这是一个逆向/折腾类项目，不是官方功能。** 它靠 `adb shell` 和 MIUI 的后台任务接口工作，小米随时可能在后续系统更新里堵掉。刷机有风险，本仓库不做任何保证。
+
+---
+
+## 先读这一段：它必须外接一台电脑
+
+这不是一个「装上就能用」的 APK。原因在系统层面：
+
+MIUI **禁止任何应用自己启动到背屏**。你会在 logcat 里看到：
+
+```
+ActivityStarterImpl: should not allow app = com.rearpet.pet show on rear display
+result code=102
+```
+
+这条限制对**所有** app 生效（官方设置、微信、我们自己写的，一视同仁）。唯一能绕过去的路是：先在**主屏**把任务拉起，再用 `am display move-stack <taskId> 1` 把整个任务搬到 1 号屏。
+
+而 `am` 需要 **shell 权限**，手机上没有 root 就拿不到。所以：
+
+```
+     ┌─────────┐   USB / adb    ┌──────────────┐
+     │  电脑   │ ─────────────> │ 小米 17 ProMax│
+     │         │  推 shell 脚本 │  背屏 = 1 号屏 │
+     └─────────┘                └──────────────┘
+```
+
+**现状：使用时需要在旁边开一台电脑，USB 连着手机。**
+（进阶的免电脑方案见 [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) 结尾，需要 Shizuku，尚未实现。）
+
+---
+
+## 交互
+
+| 动作 | 结果 |
+|---|---|
+| **双指下滑**（背屏上） | 让出背屏，显示官方背屏 |
+| **双指上滑**（背屏上，或主屏滑到背屏） | 把宠物叫回来 |
+| **单指轻点**宠物 | 它有反应：扭头看你、眨眼、跳一下 |
+| 宠物被官方桌面挤掉 | 自动抢回来（不会闪主屏） |
+
+宠物空闲时会待机呼吸、偶尔眨眼；有活干的时候会低头忙、偶尔抬头瞥你一眼。
+
+---
+
+## 安装
+
+### 前置条件
+
+- 小米 17 Pro Max，MIUI 版本能在背屏上用「妙享背屏」
+- Windows 电脑（脚本是 PowerShell 写的）
+- 手机开启 **开发者选项 → USB 调试**，并同意电脑的 RSA 授权
+- 电脑有 **adb**（[platform-tools](https://developer.android.com/studio/releases/platform-tools)）和 [Node.js](https://nodejs.org/)（仅当你需要热更新页面时）
+
+### 三步
+
+```powershell
+# 1. 装 APK（从 Releases 下载）
+adb install rearpet.apk
+
+# 2. 部署手机端守护进程
+powershell -NoProfile -ExecutionPolicy Bypass -File daemon\install.ps1
+
+# 3.（可选）起电脑端网页服务，方便改页面不重新打包
+cd server; node server.js
+```
+
+**双击背屏唤醒**，然后双指上滑——宠物就出来了。
+
+> 为什么要双击？背屏休眠时 `move-stack` 不生效，必须先把它点亮。
+
+### 手机重启之后
+
+`/data/local/tmp` 会被清空，daemon 也没了。**重新跑一遍 `daemon\install.ps1`** 即可。
+（想免掉这步就得用 Shizuku 或 root，见文档。）
+
+---
+
+## 它是怎么做到的
+
+完整原理、踩过的坑、每个诡异现象的解释都在 **[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)**，这里给个摘要：
+
+1. **`am start --display 1` 必被拒**（`result code=102`），只能 `move-stack` 搬运
+2. **背屏休眠时搬不动**，得先点亮
+3. **不能反复 `move-stack 0→1`**：那会让**主屏闪一下**，这是很多背屏脚本的观感杀手
+4. 触摸事件从 `/dev/input/eventN` 读，**eventN 每次重启都会变**，必须按设备名 `Xiaomi_Touch_Input_1` 动态解析
+5. `sendevent` 写不进去（无权限），所以只能「读手势 → 执行命令」，不能模拟点击
+6. 动画是**精灵图 + WebP**：31 帧待机循环、24 帧走路、21 帧转身，全部塞进 3.6MB 的 APK
+
+---
+
+## 兼容性
+
+| 项 | 状态 |
+|---|---|
+| 小米 17 Pro Max | ✅ 实测可用 |
+| 其他带妙享背屏的小米机型 | ⚠️ **未测试**。背屏的 display id、`SubScreenLauncher` 包名、触摸设备名都可能不同 |
+| 其他 Android | ❌ 不适用 |
+| MIUI / HyperOS 大版本更新后 | ⚠️ 可能失效，`move-stack` 是内部接口 |
+
+**别指望它是通用的。** 遇到问题看 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)。
+
+---
+
+## 常见问题
+
+**Q：装完 APK，点桌面图标没反应？**
+A：这是设计如此。图标只写一个「请把我搬到背屏」的请求就退出，主屏上不出现宠物。真正拉起来的是 `petd.sh`。
+
+**Q：宠物一出来就被背屏桌面挤下去？**
+A：daemon 里的 `reclaim_loop` 会抢回来。如果一直抢不回来，看 `adb shell tail -f /data/local/tmp/petd.log`。
+
+**Q：为什么叫不出宠物，还闪了一下主屏？**
+A：双指上滑走的是 `raise_pet force`，它必须做一次 `move-stack` 往返，主屏会闪约 0.1 秒。这是 MIUI 限制下的代价，不是 bug。
+
+**Q：能换成我自己的角色吗？**
+A：可以。把 `server/pet/img/` 里的精灵图换成你的，改 `index.html` 里对应的尺寸和帧数，重新 `build.ps1`。详见 [docs/ASSETS.md](docs/ASSETS.md)。
+
+**Q：为什么不直接在手机上跑 daemon？**
+A：Android app 没有权限执行 `am display move-stack`。要么 root，要么 Shizuku。
+
+---
+
+## 目录结构
+
+```
+rearpet/
+├── app/                 # Android 源码（WebView 宠物壳）
+│   ├── AndroidManifest.xml
+│   └── src/com/rearpet/pet/
+├── daemon/              # 手机端 shell 守护进程
+│   ├── petd.sh          # 主守护：手势、抢占、保活
+│   ├── petgest.sh       # getevent 手势解析
+│   ├── install.ps1      # 一键部署
+│   └── test/            # 手势解析的回归夹具
+├── server/              # 电脑端：网页 + 调试桥
+│   ├── server.js
+│   └── pet/             # index.html + 精灵图
+├── tools/               # 构建辅助
+├── docs/                # 原理 / 排障 / 素材制作
+└── build.ps1            # 从源码构建 APK
+```
+
+---
+
+## 许可
+
+**代码：MIT** —— 见 [LICENSE](LICENSE)。
+
+**角色素材：CC BY-NC-SA 4.0** —— 见 [LICENSE-ASSETS](LICENSE-ASSETS)。
+
+素材的署名为：
+
+- 角色原案「溟月」— **上善无形**
+- 女仆版 — **ZipZipPipe**
+- Q 版 — **这个刀子真甜**
+
+这意味着：**素材不能商用**，转发/修改必须署名并以相同协议共享；**也不得宣称这是 DeepSeek 官方形象**。
+
+---
+
+## 免责声明
+
+本项目与小米、DeepSeek 均无关联。使用 `move-stack` 等内部接口属于非官方行为，可能导致系统异常（本项目开发期间就因为误用 `am stack move-task` 让 system_server 崩溃过一次，需要重启手机恢复）。
+
+**你对自己手机上发生的一切负责。**

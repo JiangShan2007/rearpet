@@ -1,0 +1,48 @@
+# ---- build output ----------------------------------------------------------
+app/build/
+*.apk
+*.apk.idsig
+*.idsig
+*.dex
+*.class
+
+# ---- signing ---------------------------------------------------------------
+# Debug keystore is generated on demand by build.ps1. Never commit a keystore.
+debug.keystore
+*.keystore
+*.jks
+
+# ---- bundled toolchain (huge, machine specific) ----------------------------
+sdk/
+toolchain/
+platform-tools/
+tools/platform-tools/
+
+# ---- raw media: source clips and extracted frames live outside the repo ----
+video/
+*.mp4
+*.mov
+*.mkv
+
+# ---- python -----------------------------------------------------------------
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ---- node -------------------------------------------------------------------
+node_modules/
+npm-debug.log*
+
+# ---- editors / os -----------------------------------------------------------
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ---- local scratch ----------------------------------------------------------
+*.log
+*.tmp
+scratch/

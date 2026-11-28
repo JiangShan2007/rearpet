@@ -1,0 +1,503 @@
+package com.rearpet.pet;
+
+import android.app.Activity;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.graphics.Color;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.webkit.ConsoleMessage;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileOutputStream;
+
+public class MainActivity extends Activity {
+
+    private static final String TAG = "rearpet";
+
+    /** 背屏的 displayId。移动操作只认这个数字，绝不碰主屏 0。 */
+    private static final int REAR_DISPLAY = 1;
+
+    /**
+     * 宠物画面有两个来源：
+     *  - 电脑上的桥接服务（adb reverse 之后手机 localhost:8080 就是电脑 8080），
+     *    开发期贴出的页面改动刷新就能看到；
+     *  - APK 里内置的离线副本（assets/pet/），拔掉 USB、电脑关机都能用。
+     * 先试电脑，连不上就自动退回离线副本。
+     */
+    private static final String REMOTE_URL = "http://127.0.0.1:8080/pet/index.html";
+    /** 电脑上连不上时，最多等这么久就切内置副本 */
+    private static final long REMOTE_TIMEOUT_MS = 2500L;
+
+    /** 内置副本由 app 自己的本地服务提供（端口运行时才知道，见 LocalAssets） */
+    private volatile String localUrl = null;
+    /** 每次进程启动都换一个值，用于绝对避免命中旧缓存 */
+    private final long bootNonce = System.currentTimeMillis();
+
+    private WebView web;
+    private BroadcastReceiver rx;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    /** 宠物画面是否已经显示出来（在主屏上就一直是 false） */
+    private volatile boolean petShown = false;
+    /** 本次加载是否已经成功（用来判断该不该超时回退） */
+    private volatile boolean pageLoaded = false;
+    /** 已经退到离线副本了，别再反复回退 */
+    private volatile boolean triedLocal = false;
+    /** 主框架报错过，onPageFinished 就不算成功 */
+    private volatile boolean mainError = false;
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            getWindow().setAttributes(lp);
+        }
+
+        // 前台服务：防止背屏休眠时进程被冻结
+        try {
+            Intent svc = new Intent(this, PetService.class);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(svc);
+            else startService(svc);
+        } catch (Throwable ignored) { }
+
+        // 先把内置页面的本地服务拉起来，这样电脑连不上时能立刻退回它
+        try {
+            LocalAssets la = new LocalAssets(getAssets(), "pet");
+            if (la.start()) {
+                localUrl = "http://127.0.0.1:" + LocalAssets.port + "/index.html";
+                Log.i(TAG, "local asset server on " + localUrl);
+            } else {
+                Log.e(TAG, "local asset server failed to bind");
+            }
+        } catch (Throwable t) {
+            Log.e(TAG, "local asset server error", t);
+        }
+
+        registerRx();
+
+        // 关键分岔：只有在背屏上才画宠物。
+        // 在主屏上画宠物 = 用户正常用手机时被整屏占住（用户反馈过），所以主屏
+        // 只显示一行提示，并立刻请求“搬到背屏去”。
+        if (onRear()) {
+            showPet();
+        } else {
+            offerRelocate();
+        }
+    }
+
+    /**
+     * 是否在背屏上。
+     *
+     * 两个判据缺一不可：
+     *  - getDisplay()：正常情况下的权威答案；
+     *  - 配置里的小屏高度：`am display move-stack` 把任务搬到**睡着的**背屏时，
+     *    窗口不会立刻按新屏幕重排，getDisplay() 还可能报主屏，但资源里的屏幕
+     *    尺寸会跟着窗口走。背屏只有 227×139dp，主屏是 417×906dp，一下就能分开。
+     *    （这一条是实测踩出来的：move-stack 之后活动记录的窗口边界还停在
+     *    1200×2608，getDisplay() 也还报 0，于是宠物画面永远切不出来。）
+     */
+    private boolean onRear() {
+        try {
+            if (getDisplay() != null && getDisplay().getDisplayId() == REAR_DISPLAY) return true;
+        } catch (Throwable ignored) { }
+        try {
+            return getResources().getConfiguration().screenHeightDp < 300;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    // ---------------------------------------------------------------- 宠物画面
+
+    /** 建 WebView。只在真的要显示宠物时建一次。 */
+    private void ensureWeb() {
+        if (web != null) return;
+        web = new WebView(this);
+        web.setBackgroundColor(Color.BLACK);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setUseWideViewPort(true);
+        s.setLoadWithOverviewMode(true);
+        s.setSupportZoom(false);
+        // 离线副本是本地回环 http 页面；允许它跨源访问 8080，插着 USB 时
+        // 离线副本也能自动连上电脑的桥接服务。
+        s.setAllowFileAccess(true);
+        s.setAllowFileAccessFromFileURLs(true);
+        s.setAllowUniversalAccessFromFileURLs(true);
+        // 启动时清一次缓存：既避免把上一版页面/错误响应留在里面
+        // （遇到过 404 被缓存 24 小时），也省得改了页面还在看旧内容。
+        try { web.clearCache(true); } catch (Throwable ignored) { }
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageFinished(WebView v, String url) {
+                if (!mainError) pageLoaded = true;
+                Log.i(TAG, "pageFinished " + url);
+            }
+
+            @Override
+            public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError err) {
+                // 只有主文档失败才说明页面本身打不开；图片之类失败无所谓
+                if (req != null && req.isForMainFrame() && !triedLocal) {
+                    Log.w(TAG, "main frame error " + req.getUrl() + " :: " + err.getDescription());
+                    mainError = true;
+                    fallbackToLocal();
+                } else if (req != null) {
+                    Log.w(TAG, "resource error " + req.getUrl() + " :: " + err.getDescription());
+                }
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView v, WebResourceRequest req, WebResourceResponse r) {
+                if (req != null) {
+                    Log.w(TAG, "http " + r.getStatusCode() + " " + req.getUrl());
+                }
+            }
+
+            @Override
+            @SuppressWarnings("deprecation")
+            public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
+                Log.w(TAG, "legacy error " + code + " " + desc + " " + failingUrl);
+                if (!triedLocal) {
+                    mainError = true;
+                    fallbackToLocal();
+                }
+            }
+        });
+        // 页面里的 console.* 全部打到 logcat（tag=rearpet），真机排查用
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                Log.i(TAG, "console[" + m.messageLevel() + "] " + m.message()
+                        + " @" + m.lineNumber());
+                return true;
+            }
+        });
+    }
+
+    /** 显示宠物（只在背屏上调）。 */
+    private void showPet() {
+        if (petShown) return;
+        petShown = true;
+        ensureWeb();
+        setContentView(web);
+        hideSystemBars();     // DecorView 建好之后才能取 insets controller
+        loadRemote();
+    }
+
+    // ---------------------------------------------------- 主屏：不画宠物，请求搬家
+
+    /**
+     * 在主屏上被点开时的处理。
+     *
+     * 为什么要有这段：App 只能"启动到某块屏"，没法把自己已经存在的任务挪到另一块屏；
+     * 而"启动到背屏"在背屏睡着时会被系统直接拒掉（am start -W 回 unknown error 102）。
+     * 所以主屏上先显示一行提示，然后同时走两条路：
+     *   1) 自己再发起一次带 setLaunchDisplayId(1) 的启动（背屏醒着时能成，不依赖守护进程）；
+     *   2) 在 App 私有目录里写一个请求文件，手机上的 petd.sh 看到会用
+     *      `am display move-stack` 把整个任务搬过去（背屏睡着时唯一可行的路）。
+     * 之后每 400ms 看一眼自己被搬到哪块屏了，一旦到了背屏就换成宠物画面。
+     */
+    private void offerRelocate() {
+        petShown = false;
+        setContentView(buildHint());
+        trySelfLaunchToRear();
+        writeRelocateRequest();
+        ui.postDelayed(pollDisplay, 400);
+    }
+
+    private TextView hintView;
+
+    private TextView buildHint() {
+        if (hintView != null) return hintView;
+        TextView t = new TextView(this);
+        t.setBackgroundColor(Color.BLACK);
+        t.setTextColor(0xFF9FB6D6);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        t.setPadding(60, 0, 60, 0);
+        t.setText("本鲸在背屏上\n\n双击后屏唤醒我，就会出现在那里\n\n（正在把你转到背屏…）");
+        hintView = t;
+        return t;
+    }
+
+    private void trySelfLaunchToRear() {
+        try {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            android.app.ActivityOptions o = android.app.ActivityOptions.makeBasic();
+            o.setLaunchDisplayId(REAR_DISPLAY);
+            startActivity(i, o.toBundle());
+            Log.i(TAG, "relocate: 自己试投背屏");
+        } catch (Throwable t) {
+            Log.w(TAG, "relocate: 自己投屏失败", t);
+        }
+    }
+
+    /** 写请求文件给 petd.sh（它在 /data/local/tmp/petd.sh，按秒盯着这个文件）。 */
+    private void writeRelocateRequest() {
+        File dir = null;
+        try { dir = getExternalFilesDir(null); } catch (Throwable ignored) { }
+        if (dir == null) {
+            Log.w(TAG, "relocate: 没有外部私有目录，跳过请求文件");
+            return;
+        }
+        File f = new File(dir, "relocate");
+        try {
+            FileOutputStream out = new FileOutputStream(f, false);
+            out.write(String.valueOf(System.currentTimeMillis()).getBytes("UTF-8"));
+            out.close();
+            Log.i(TAG, "relocate: 已写请求文件 " + f.getAbsolutePath());
+        } catch (Throwable t) {
+            Log.w(TAG, "relocate: 写请求文件失败", t);
+        }
+    }
+
+    private final Runnable pollDisplay = new Runnable() {
+        @Override
+        public void run() {
+            if (isFinishing() || isDestroyed()) return;
+            pollCount++;
+            if (onRear()) {
+                Log.i(TAG, "relocate: 已经在背屏上了，切宠物画面");
+                showPet();
+                return;
+            }
+            if (pollCount > 150) {      // ~60 秒还没搬过去，就别一直轮询了
+                Log.w(TAG, "relocate: 等不到背屏，停止轮询");
+                if (hintView != null) {
+                    hintView.setText("本鲸在背屏上\n\n双击后屏唤醒我，就会出现在那里");
+                }
+                return;
+            }
+            ui.postDelayed(this, 400);
+        }
+    };
+
+    private int pollCount = 0;
+
+    /** 屏幕/尺寸变了就重新判断一次该显示提示还是宠物。 */
+    private void syncDisplay() {
+        boolean rear = onRear();
+        Log.i(TAG, "syncDisplay rear=" + rear + " petShown=" + petShown);
+        if (rear) {
+            ui.removeCallbacks(lostCheck);
+            if (!petShown) showPet();
+        } else if (petShown) {
+            // 不能立刻跳回"请求搬家"：宠物被挪回背屏时会短暂经过主屏
+            // （daemon 的 raise_pet 是搬出去再搬回来），这条通知会在那一下触发。
+            // 等 2 秒仍然不在背屏，才算真的被挤到主屏上了。
+            ui.removeCallbacks(lostCheck);
+            ui.postDelayed(lostCheck, 2000);
+        }
+    }
+
+    private final Runnable lostCheck = new Runnable() {
+        @Override
+        public void run() {
+            if (!onRear() && petShown) {
+                Log.i(TAG, "lostCheck: 真的不在背屏了");
+                petShown = false;
+                offerRelocate();
+            }
+        }
+    };
+
+    // ---------------------------------------------------------------- 广播指令
+
+    private void registerRx() {
+        rx = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                String a = i.getAction();
+                if (a == null) return;
+                if ("com.rearpet.pet.RELOAD".equals(a)) {
+                    ensureWeb();
+                    if (web != null) loadRemote();      // 重新试电脑上的桥接服务
+                } else if ("com.rearpet.pet.LOCAL".equals(a)) {
+                    ensureWeb();
+                    loadLocal();                        // 强制用 APK 内置副本
+                } else if ("com.rearpet.pet.URL".equals(a)) {
+                    String u = i.getStringExtra("u");
+                    if (u != null && u.length() > 0 && web != null) web.loadUrl(u);
+                } else if ("com.rearpet.pet.EVAL".equals(a)) {
+                    String js = i.getStringExtra("js");
+                    if (js != null && web != null) web.evaluateJavascript(js, null);
+                } else if ("com.rearpet.pet.BACK".equals(a)) {
+                    // 「双指下滑」：自己退到后台，把 1 号屏让给官方背屏。
+                    //
+                    // 为什么不让 petd.sh 直接用 am start 去拉官方桌面：官方桌面
+                    // (com.xiaomi.subscreencenter) 是 1 号屏的 home，Android 不允许
+                    // 普通 app 之上再"启动"一个 home（am start 只回一句
+                    // "Activity not started, its current task has been brought to
+                    // the front"，画面一点不变）。而 app 自己退到后台是永远允许的，
+                    // 退下去露出来的正好就是那块 home。
+                    // nonRoot 传 false：本 activity 就是这个任务的根。
+                    boolean ok = moveTaskToBack(false);
+                    Log.i(TAG, "BACK moveTaskToBack -> " + ok);
+                }
+            }
+        };
+        IntentFilter f = new IntentFilter();
+        f.addAction("com.rearpet.pet.RELOAD");
+        f.addAction("com.rearpet.pet.LOCAL");
+        f.addAction("com.rearpet.pet.URL");
+        f.addAction("com.rearpet.pet.EVAL");
+        f.addAction("com.rearpet.pet.BACK");
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(rx, f, Context.RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(rx, f);
+        }
+    }
+
+    // ---------------------------------------------------------------- 页面加载
+
+    /** 先试电脑上的桥接服务；连不上（或超时）就退回 APK 内置副本 */
+    private void loadRemote() {
+        if (web == null) return;
+        pageLoaded = false;
+        mainError = false;
+        triedLocal = false;
+        web.loadUrl(REMOTE_URL);
+        web.removeCallbacks(remoteTimeout);
+        web.postDelayed(remoteTimeout, REMOTE_TIMEOUT_MS);
+    }
+
+    private void loadLocal() {
+        triedLocal = true;
+        mainError = false;
+        pageLoaded = false;
+        if (web == null) return;
+        web.removeCallbacks(remoteTimeout);
+        String u = localUrl;
+        if (u == null) {
+            Log.e(TAG, "local asset server not ready");
+            return;
+        }
+        // 带一个随进程变化的参数：避免命中上一版（或被缓存过的）响应。
+        // 之前 404 响应漏了 no-store，被 WebView 缓存了 24 小时，服务端明明
+        // 已经修好，WebView 还在用缓存里的 404。加上它就不会再踩。
+        u = u + "?v=" + bootNonce;
+        Log.i(TAG, "loading local " + u);
+        web.loadUrl(u);
+    }
+
+    private void fallbackToLocal() {
+        if (triedLocal) return;
+        loadLocal();
+    }
+
+    /** 电脑那边连不上（拒绝连接也可能拖很久），超时兜底 */
+    private final Runnable remoteTimeout = new Runnable() {
+        @Override
+        public void run() {
+            if (!pageLoaded && !triedLocal) fallbackToLocal();
+        }
+    };
+
+    /*
+     * 这里原来有一段「自己抢回前台」的逻辑（AppTask.moveToFront + 每 600ms 一次
+     * 的看门狗 + 失焦后 200ms 抢回）。它已经被删掉，原因有三个：
+     *
+     *  1. 从后台给自己提权启动会被系统拦掉，日志里是
+     *     "Background activity launch blocked"；
+     *  2. 更关键的是它会和官方背屏**互相抢**：官方桌面一上来，宠物 200ms 内又把
+     *     自己提回去，于是「双指下滑看官方背屏」永远退不出去，两边每秒互殴；
+     *  3. 抢的过程会让 1 号屏反复重排，肉眼就是背屏在闪。
+     *
+     * 现在前台的争夺全部交给手机上的 petd.sh（shell 身份，用 am start --display 1），
+     * 而且只在「想看的宠物」时才抢；App 只负责把宠物画出来，不碰任务顺序。
+     */
+
+    @SuppressWarnings("deprecation")
+    private void hideSystemBars() {
+        try {
+            WindowManager.LayoutParams lp = getWindow().getAttributes();
+            lp.flags |= WindowManager.LayoutParams.FLAG_FULLSCREEN;
+            getWindow().setAttributes(lp);
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                getWindow().setDecorFitsSystemWindows(false);
+                View decor = getWindow().getDecorView();
+                WindowInsetsController c = decor.getWindowInsetsController();
+                if (c != null) {
+                    c.hide(WindowInsets.Type.statusBars() | WindowInsets.Type.navigationBars());
+                    c.setSystemBarsBehavior(
+                            WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                }
+            } else {
+                View d = getWindow().getDecorView();
+                d.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                                | View.SYSTEM_UI_FLAG_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            }
+        } catch (Throwable ignored) {
+            // 沉浸式失败不该让宠物挂掉
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            syncDisplay();
+            if (petShown) {
+                // 回到前台时把状态栏/导航栏重新藏起来（背屏没有状态栏）
+                hideSystemBars();
+            }
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration cfg) {
+        super.onConfigurationChanged(cfg);
+        // 任务被搬到背屏（或搬回主屏）时窗口配置会变，这是最快的一次通知
+        syncDisplay();
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        // 背屏上不给退出；在主屏上的提示页允许返回（否则会把用户困住）
+        if (!petShown) {
+            super.onBackPressed();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        try { unregisterReceiver(rx); } catch (Exception ignored) { }
+        super.onDestroy();
+    }
+}

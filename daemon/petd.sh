@@ -1,0 +1,365 @@
+#!/system/bin/sh
+# petd.sh - 背屏宠物守护进程（在手机上以 shell 身份常驻）
+#
+# 为什么需要它：
+#   手机侧只有一个普通 App，没有 root、没有 Shizuku、也没法自己把窗口提到最前
+#   （App 从后台 startActivity 会被系统直接拦掉，日志里是
+#   "Background activity launch blocked"）。而下面两件事必须在 App 之外做：
+#     1) 宠物被官方背屏桌面挤掉后，把它拉回 1 号屏；
+#     2) 官方背屏在台前时，也仍然能收到「双指上滑」把宠物叫回来。
+#   所以由一个 shell 进程负责，App 只管画宠物。
+#
+# 它做的事（全部只碰 1 号屏，绝不碰主屏 display 0）：
+#   A. 手势：背屏双指下滑 -> 官方背屏；背屏双指上滑 -> 宠物
+#   B. 回收：官方背屏抢到 1 号屏前台时，按当前模式决定要不要把宠物拉回来
+#
+# 旧版本的做法是 move-stack 到主屏再 move-stack 回背屏，宠物会在主屏上整屏
+# 出现约 0.35 秒 —— 那就是「正常使用手机时闪屏」的真正原因，已彻底去掉。
+#
+# 启动方式见 install.ps1；日志在 /data/local/tmp/petd.log
+
+PKG=com.rearpet.pet
+ACT="$PKG/.MainActivity"
+# 官方背屏桌面。它是 1 号屏的 home，普通 app 没法把它"启动"到自己头上，
+# 所以这里只留作对照：让出背屏是通知 App 自己退后台（见 show_official）。
+OFFICIAL_PKG=com.xiaomi.subscreencenter
+OFFICIAL="$OFFICIAL_PKG/.SubScreenLauncher"
+TOUCH_NAME=Xiaomi_Touch_Input_1   # 背屏那块触摸屏的 input 设备名
+REAR=1                        # 背屏的 displayId
+MODE=/data/local/tmp/pet.mode
+LOGF=/data/local/tmp/petd.log
+GEST=/data/local/tmp/petgest.sh
+PIDF=/data/local/tmp/petd.pid
+LASTF=/data/local/tmp/petd.last
+CNTF=/data/local/tmp/petd.fights
+# App 的「请把我搬到背屏」请求文件（App 写、这里读并删除）
+REQ=/storage/emulated/0/Android/data/com.rearpet.pet/files/relocate
+
+# 按名字找触摸设备节点。
+# 注意：/dev/input/eventN 的编号**每次重启都会变**，不能写死。
+# （曾经写死 event6，重启后 event6 变成了 cs40l26_input 触感驱动，
+#   手势就彻底收不到了。）
+find_touch() {
+    getevent -pl 2>/dev/null |
+        awk -v want="$TOUCH_NAME" '
+            /^add device/ { dev = $4 }
+            /name:/ { if (index($0, want) > 0) { print dev; exit } }
+        '
+}
+
+log() {
+    echo "$(date '+%m-%d %H:%M:%S') $*" >> "$LOGF"
+}
+
+getmode() {
+    cat "$MODE" 2>/dev/null || echo pet
+}
+
+setmode() {
+    echo "$1" > "$MODE"
+}
+
+# 冷却：同一种动作 1 秒内只做一次（一次滑动会报很多帧）
+cool() {
+    last=$(cat "$LASTF" 2>/dev/null || echo 0)
+    now=$(date +%s)
+    if [ $((now - last)) -lt "$1" ]; then
+        return 1
+    fi
+    echo "$now" > "$LASTF"
+    return 0
+}
+
+start_pet() {
+    am start --display "$REAR" -n "$ACT" --activity-single-top >/dev/null 2>&1
+}
+
+# 主屏是不是亮着。
+# 亮着就别在它上面闪宠物（把宠物搬到 0 号屏再搬回来时，它会在主屏上露一下）。
+# 只取 dumpsys power 的头 4KB，head -c 提前关管道、dumpsys 被 SIGPIPE 打断，很便宜。
+main_screen_awake() {
+    dumpsys power 2>/dev/null | head -c 4000 | grep -q "mWakefulness=Awake"
+}
+
+# 把宠物顶到 1 号屏最前面。$1 = force（用户明确要）| auto（自动回收，怕闪就跳过）
+#
+# 为什么不用 am start：MIUI 在 ActivityStarterImpl 里把"第三方应用在背屏显示"这条
+# 路堵死了，日志是
+#     should not allow app = com.rearpet.pet show on rear display -> result code=102
+# 连 com.android.settings、com.tencent.mm 都同样被拒 —— 所以不是白名单问题，
+# 是"背屏只准 MIUI 自己的东西被启动"。唯一能过的是**搬任务**（move-stack 不走那个检查）。
+raise_pet() {
+    how=${1:-auto}
+    set -- $(pet_task)
+    tid=$1
+    disp=$2
+    if [ -z "$tid" ]; then
+        place_pet
+        return
+    fi
+    if [ "$disp" != "$REAR" ]; then
+        am display move-stack "$tid" "$REAR" >/dev/null 2>&1
+        log "raise: 任务在 $disp 号屏，搬回 $REAR"
+        return
+    fi
+    # 任务已经在背屏、只是被官方桌面压在下面：同屏 move-stack 会被拒
+    # （"to its current taskDisplayArea"），只能搬出去再搬回来。
+    # 这一下会让它在主屏上闪约 0.1 秒，所以自动回收时主屏亮着就先不搬。
+    if [ "$how" = "auto" ] && main_screen_awake; then
+        log "raise: 宠物被压在官方下面，但主屏亮着，先不搬（避免闪主屏）"
+        return 1
+    fi
+    am display move-stack "$tid" 0 >/dev/null 2>&1
+    am display move-stack "$tid" "$REAR" >/dev/null 2>&1
+    log "raise: 搬出去再搬回来，把宠物顶到最前"
+}
+
+# 宠物任务现在在哪个屏上：打印 "taskId displayId"（没有任务就什么都不打印）
+pet_task() {
+    am stack list 2>/dev/null |
+        awk 'BEGIN { d = "" }
+             /^RootTask id=/ { if (match($0, /displayId=[0-9]+/)) d = substr($0, RSTART + 10, RLENGTH - 10) }
+             /com\.rearpet\.pet/ {
+                 if (match($0, /taskId=[0-9]+/)) print substr($0, RSTART + 7, RLENGTH - 7), d
+             }'
+}
+
+# 把宠物放到背屏上（安装脚本、桌面图标、App 的「搬家请求」都走这里）。
+#
+# 不能直接 `am start --display 1`：MIUI 一律拒绝（见 raise_pet 里的说明）。
+# 所以走唯一可行的两条：
+#   1) 任务已经在背屏、进程还活着 -> 什么都不用做；
+#   2) 否则先 force-stop 清掉可能已经空了的旧任务，在 0 号屏（唯一允许启动的屏）
+#      把活动重建起来，再 move-stack 整体搬到 1 号屏。
+# force-stop 是必要的：重装 APK 后留在背屏的那个任务里已经没有活动了，
+# 只搬任务只会搬过去一个空壳。
+place_pet() {
+    # 注意：这里**不做**"已经在背屏就跳过"的早退。重装 APK 之后，留在 1 号屏
+    # 的任务里已经没有活动了（进程可能还活着，但那只是前台服务），
+    # 早退会把这个空壳当成"已经好了"。每次都重建最省心。
+    am force-stop "$PKG" >/dev/null 2>&1
+    sleep 0.3
+    am start -n "$ACT" >/dev/null 2>&1
+    sleep 0.8
+    set -- $(pet_task)
+    if [ -n "$1" ]; then
+        am display move-stack "$1" "$REAR" >/dev/null 2>&1
+        log "place: 先在 0 号屏建任务 $1，再 move-stack 到 $REAR"
+    else
+        log "place: 拉不起宠物任务，放弃"
+    fi
+}
+
+pet_process_alive() {
+    ps -A 2>/dev/null | grep -q "com.rearpet.pet"
+}
+
+# 让出背屏：官方桌面是 1 号屏的 home，普通 app 没法"启动"它盖在自己头上
+# （am start 会回一句 brought to the front，画面不变）。所以改成通知 App 自己
+# 退到后台 —— 退下去露出来的就是 home。见 MainActivity 里的 BACK 分支。
+show_official() {
+    am broadcast -a com.rearpet.pet.BACK >/dev/null 2>&1
+}
+
+# 1 号屏现在最上面那个任务
+rear_top() {
+    dumpsys activity activities 2>/dev/null |
+        awk '/Display #1 /{f=1;next} f && /\* Task\{/{print;exit}'
+}
+
+# 官方桌面抢前台 -> 如果当前想看的宠物，就抢回来
+reclaim() {
+    if [ "$(getmode)" = "official" ]; then
+        return
+    fi
+    if ! cool 2; then
+        return
+    fi
+    # 同 30 秒内连续被抢 6 次以上，说明官方在反复抢，先退让一会儿，
+    # 免得两边每秒互殴（既费电，背屏也一直在闪）
+    cnt=$(cat "$CNTF" 2>/dev/null || echo 0)
+    cnt=$((cnt + 1))
+    echo "$cnt" > "$CNTF"
+    if [ "$cnt" -gt 6 ]; then
+        log "rec: 官方在反复抢前台（已 $cnt 次），退让 15 秒"
+        echo 0 > "$CNTF"
+        sleep 15
+    fi
+    raise_pet auto
+    log "rec: 官方抢了前台，试着把宠物拉回 1 号屏"
+}
+
+# ---------------- A. 手势 ----------------
+gesture_loop() {
+    while :; do
+        dev=$(find_touch)
+        if [ -z "$dev" ]; then
+            log "gest: 找不到背屏触摸设备 $TOUCH_NAME，5 秒后重试"
+            sleep 5
+            continue
+        fi
+        log "gest: 开始监听 $dev ($TOUCH_NAME)"
+        getevent -q -l "$dev" 2>>"$LOGF" | sh "$GEST" | while read -r g; do
+            case "$g" in
+                SWIPE_DOWN)
+                    if cool 1; then
+                        setmode official
+                        show_official
+                        log "gest: 双指下滑 -> 官方背屏"
+                    fi
+                    ;;
+                SWIPE_UP)
+                    if cool 1; then
+                        setmode pet
+                        raise_pet force
+                        log "gest: 双指上滑 -> 宠物"
+                    fi
+                    ;;
+            esac
+        done
+        log "gest: getevent 退出，2 秒后重连"
+        sleep 2
+    done
+}
+
+# ---------------- B. 回收 ----------------
+# 只认「官方桌面拿到前台」和「宠物进程/页面没了」这两类事件，
+# 背屏熄屏（宠物只是被暂停）不会踩进来，避免无谓地反复 am start。
+reclaim_loop() {
+    while :; do
+        logcat -b events -T 1 \
+            -s wm_on_top_resumed_gained_called:V \
+               wm_on_resume_called:V \
+               wm_finish_activity:V \
+               wm_destroy_activity:V \
+               am_proc_died:V 2>/dev/null |
+        while read -r line; do
+            case "$line" in
+                *"$OFFICIAL_PKG"*)
+                    reclaim
+                    ;;
+                # 只认宠物本体（MainActivity）被结束/被杀；桌面图标那个
+                # Launcher 也是本包的，它一点开就 finish，别把它也当成"宠物没了"。
+                *"$PKG.MainActivity"*|*",$PKG,"*)
+                    case "$line" in
+                        *wm_finish_activity*|*wm_destroy_activity*|*am_proc_died*)
+                            if [ "$(getmode)" = "pet" ]; then
+                                log "rec: 宠物被销毁/被杀，重新拉起"
+                                raise_pet auto
+                            fi
+                            ;;
+                    esac
+                    ;;
+            esac
+        done
+        log "rec: logcat 退出，2 秒后重连"
+        sleep 2
+    done
+}
+
+# ---------------- C. 巡检 ----------------
+# 兜底：事件漏了（比如守护进程刚起来就错过了）也能在 1 分钟内纠正
+verify_loop() {
+    sleep 25
+    while :; do
+        if [ "$(getmode)" = "pet" ]; then
+            top=$(rear_top)
+            case "$top" in
+                *"$PKG"*) ;;
+                *)
+                    log "chk: 1 号屏前台不是宠物 -> $top"
+                    raise_pet auto
+                    ;;
+            esac
+        fi
+        echo 0 > "$CNTF"
+        sleep 15
+    done
+}
+
+# ---------------- D. App 的「搬家请求」 ----------------
+# 用户点图标时，App 会开在 0 号屏（系统的默认屏），而它自己没法把自己挪到
+# 1 号屏（App 只能"启动到某块屏"，启动目标屏睡着时会被拒 error 102）。
+# 所以 App 会在这个文件里写一个时间戳，这里看到就把它搬过去。
+request_loop() {
+    while :; do
+        if [ -f "$REQ" ]; then
+            ts=$(cat "$REQ" 2>/dev/null)
+            rm -f "$REQ" 2>/dev/null
+            log "req: App 请求上背屏 (ts=$ts)"
+            setmode pet
+            place_pet
+            echo 0 > "$CNTF"
+        fi
+        sleep 1
+    done
+}
+
+# ---------------- 启动 ----------------
+# 自检模式：sh petd.sh --probe  （install.ps1 用它确认设备名/节点有没有对上）
+if [ "$1" = "--probe" ]; then
+    echo "touch=$(find_touch)  name=$TOUCH_NAME  pkg=$PKG  rear=$REAR"
+    exit 0
+fi
+
+# 单次放宠模式：sh petd.sh --place （install.ps1 用它把宠物摆上背屏）
+if [ "$1" = "--place" ]; then
+    place_pet
+    echo "pet=$(pet_task)"
+    exit 0
+fi
+
+# 单次顶到最前：sh petd.sh --raise （调试用，等价于双指上滑那一下）
+if [ "$1" = "--raise" ]; then
+    raise_pet force
+    echo "pet=$(pet_task)  main_awake=$(main_screen_awake && echo yes || echo no)"
+    exit 0
+fi
+
+# 清场：sh petd.sh --kill （把所有旧的 petd/petwd 连同它们的 getevent/logcat 杀掉）
+# 注意 ps -A 默认不带命令行，必须显式要 ARGS，否则匹配不到脚本名
+# （之前就是这样导致两个守护进程同时跑，日志里每条 rec 都出现两遍）。
+if [ "$1" = "--kill" ]; then
+    for p in $(ps -A -o PID,ARGS 2>/dev/null | grep -E "petd\.sh|petwd\.sh" |
+                   grep -v -- "--kill" | awk '{print $1}'); do
+        if [ "$p" != "$$" ]; then
+            kill -9 "$p" 2>/dev/null
+        fi
+    done
+    # 读事件的那几个子进程会变成孤儿，一起收掉
+    for p in $(ps -A -o PID,NAME 2>/dev/null | grep -E " (getevent|logcat)$" | awk '{print $1}'); do
+        kill -9 "$p" 2>/dev/null
+    done
+    rm -f "$PIDF"
+    echo killed
+    exit 0
+fi
+
+if [ -f "$PIDF" ]; then
+    old=$(cat "$PIDF" 2>/dev/null)
+    if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+        echo "petd 已在运行 (pid=$old)"
+        exit 0
+    fi
+fi
+echo $$ > "$PIDF"
+
+# 日志超过 256KB 就重开
+if [ -f "$LOGF" ]; then
+    sz=$(wc -c < "$LOGF" 2>/dev/null || echo 0)
+    if [ "$sz" -gt 262144 ]; then
+        mv -f "$LOGF" "$LOGF.old"
+    fi
+fi
+
+# 起步默认「我要看宠物」。之后由手势切换。
+setmode pet
+echo 0 > "$CNTF"
+log "=== petd 启动 pid=$$ 触摸设备=$(find_touch) ==="
+log "启动时 1 号屏前台：$(rear_top)"
+
+gesture_loop &
+reclaim_loop &
+verify_loop &
+request_loop &
+wait

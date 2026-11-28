@@ -1,0 +1,173 @@
+// rearpet bridge server  ——  M2 阶段：假数据，专供宠物画面与调试
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = 8080;
+const ROOT = __dirname;
+
+// 当前状态（M3 会由 DSH 插件推送真实状态替换这里）
+const now = {
+  state: 'idle',        // idle | working | waiting | error | done | offline
+  link: 'connected',    // connected | lost
+  note: '',
+  pokeAt: 0,
+  seq: 0
+};
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json; charset=utf-8'
+};
+
+function send(res, code, body, type) {
+  res.writeHead(code, {
+    'Content-Type': type || 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*'
+  });
+  res.end(body);
+}
+
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://localhost');
+  const p = u.pathname;
+
+  if (p === '/status') {
+    return send(res, 200, JSON.stringify(now), MIME['.json']);
+  }
+  if (p === '/set') {
+    const s = u.searchParams.get('state');
+    const l = u.searchParams.get('link');
+    if (s) { now.state = s; }
+    if (l) { now.link = l; }
+    now.seq++;
+    console.log(`[set] state=${now.state} link=${now.link}`);
+    return send(res, 200, JSON.stringify(now), MIME['.json']);
+  }
+  if (p === '/poke') {
+    now.pokeAt = Date.now();
+    now.seq++;
+    console.log('[poke]');
+    return send(res, 200, JSON.stringify(now), MIME['.json']);
+  }
+  if (p === '/err') {
+    const m = u.searchParams.get('m') || '';
+    now.lastErr = m;
+    console.log('[page error] ' + m);
+    return send(res, 200, 'ok');
+  }
+  if (p === '/cmd') {
+    const js = u.searchParams.get('js');
+    if (js) {
+      now.cmd = { id: (now.cmd ? now.cmd.id : 0) + 1, js: js };
+      console.log('[cmd] ' + js.slice(0, 80));
+    }
+    return send(res, 200, JSON.stringify(now), MIME['.json']);
+  }
+
+  // 页面里的资产（图片、精灵图）全部用相对路径，这样同一份 index.html
+  // 既能被这里直接服务，也能在 file:// 下当 APK 内置的离线副本用。
+  // 所以 / 必须跳到 /pet/index.html，否则相对路径会解析到根目录。
+  if (p === '/') {
+    res.writeHead(302, { Location: '/pet/index.html' });
+    return res.end();
+  }
+
+  // 静态文件
+  let rel = p;
+  if (rel.endsWith('/')) rel += 'index.html';
+  const file = path.join(ROOT, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
+  fs.readFile(file, (err, data) => {
+    if (err) return send(res, 404, 'not found');
+    send(res, 200, data, MIME[path.extname(file)] || 'application/octet-stream');
+  });
+});
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`rearpet bridge on http://0.0.0.0:${PORT}`);
+});
+
+// ---------------------------------------------------------------------------
+// 背屏看门狗：宠物每次被官方桌面挤下去，就用 move-stack 往返把它抢回来。
+// 这是 M2 阶段的验证用实现，跑在电脑端；成熟后移植到手机端（需要 Shizuku）。
+// ---------------------------------------------------------------------------
+const { execFile } = require('child_process');
+// 'adb' is resolved from PATH by default. Override with REARPET_ADB if yours
+// lives somewhere unusual (e.g. C:\Android\platform-tools\adb.exe).
+const ADB = process.env.REARPET_ADB || 'adb';
+const PET_PKG = 'com.rearpet.pet';
+const REAR_DISPLAY = '1';
+
+let busy = false;
+let lastFixAt = 0;
+const stats = { checks: 0, fixes: 0, lastCheck: 0, lastResult: '-' };
+now.watch = stats;
+
+function adb(args, timeout) {
+  return new Promise((resolve) => {
+    execFile(ADB, args, { windowsHide: true, timeout: timeout || 6000 }, (err, so) => {
+      resolve(String(so || ''));
+    });
+  });
+}
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function watchdogTick() {
+  if (busy) return;
+  busy = true;
+  try {
+    stats.checks++;
+    stats.lastCheck = Date.now();
+    const out = await adb(['shell', 'am', 'stack', 'list']);
+
+    // 找出宠物任务，以及它是否处于可见（前台）状态
+    const petLine = out.split('\n').find((l) => l.includes('taskId=') && l.includes(PET_PKG));
+    if (!petLine) { stats.lastResult = 'no-pet-task'; return; }
+
+    const idMatch = /taskId=(\d+):/.exec(petLine);
+    if (!idMatch) { stats.lastResult = 'no-id'; return; }
+    const taskId = idMatch[1];
+
+    const petVisible = /visible=true/.test(petLine);
+    // 背屏桌面是否在前台
+    const launcherVisible = out
+      .split('\n')
+      .some((l) => l.includes('SubScreenLauncher') && /visible=true/.test(l));
+
+    if (petVisible && !launcherVisible) { stats.lastResult = 'ok'; return; }
+
+    // 需要抢回：往返一次 move-stack（0 -> 1），把任务重新置顶
+    if (Date.now() - lastFixAt < 1500) { stats.lastResult = 'cooldown'; return; }
+    lastFixAt = Date.now();
+
+    await adb(['shell', 'am', 'display', 'move-stack', taskId, '0']);
+    await sleep(350);
+    await adb(['shell', 'am', 'display', 'move-stack', taskId, REAR_DISPLAY]);
+    stats.fixes++;
+    stats.lastResult = 'reclaimed';
+    console.log(`[watchdog] reclaimed task ${taskId} (fix #${stats.fixes})`);
+  } catch (e) {
+    stats.lastResult = 'error:' + e.message;
+  } finally {
+    busy = false;
+  }
+}
+
+// OFF by default: the phone-side daemon (petd.sh) already reclaims the pet.
+// Turning this on makes the PC do a move-stack 0->1 round trip, which blanks
+// the MAIN screen for ~0.1s on every fix - that is the "screen flash" people
+// complain about. Only enable it if you deliberately run without petd.sh.
+if (process.env.REARPET_WATCHDOG === '1') {
+  setInterval(watchdogTick, 1200);
+  console.log('[watchdog] enabled (REARPET_WATCHDOG=1)');
+} else {
+  stats.lastResult = 'disabled';
+  console.log('[watchdog] disabled (set REARPET_WATCHDOG=1 to enable)');
+}
+
