@@ -73,7 +73,7 @@ result code=102
 
 ### ⬇️ 直接下载
 
-**[rearpet.apk v0.5](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
+**[rearpet.apk v0.5.1](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
 
 ### 前置条件
 
