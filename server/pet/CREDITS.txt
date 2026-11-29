@@ -46,6 +46,10 @@ rearpet -- 素材署名 / Asset Credits
   idle_sheet.webp / walk_sheet24.webp / turn_sheet.webp）
   不在 MIT 覆盖范围内，只适用上面的 CC BY-NC-SA 4.0。
 
+  干活场景视频（vid/work_intro.mp4 / vid/work_loop.mp4）是基于
+  上述角色形象的衍生画面，同样只适用 CC BY-NC-SA 4.0：
+  必须署名、不得商用、修改后须以相同协议共享。
+
 ----------------------------------------------------------------
 免责声明 / Disclaimer
 ----------------------------------------------------------------

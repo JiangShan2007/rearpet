@@ -21,6 +21,9 @@ const MIME = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  // 干活场景的循环视频；少了这条浏览器会当二进制流、<video> 直接不播
+  '.mp4': 'video/mp4',
   '.json': 'application/json; charset=utf-8'
 };
 
@@ -84,7 +87,28 @@ const server = http.createServer((req, res) => {
   const file = path.join(ROOT, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
   fs.readFile(file, (err, data) => {
     if (err) return send(res, 404, 'not found');
-    send(res, 200, data, MIME[path.extname(file)] || 'application/octet-stream');
+    const type = MIME[path.extname(file)] || 'application/octet-stream';
+    // 视频给 206 分片：<video> 循环/seek 会发 Range，这里全读再切片就够（文件才 1MB）
+    const range = req.headers.range;
+    if (range && type.startsWith('video/')) {
+      const m = /bytes=(\d*)-(\d*)/.exec(range) || [];
+      const total = data.length;
+      let start = m[1] ? parseInt(m[1], 10) : 0;
+      let end   = m[2] ? parseInt(m[2], 10) : total - 1;
+      if (isNaN(start) || start < 0) start = 0;
+      if (isNaN(end) || end >= total) end = total - 1;
+      if (start > end) { start = 0; end = total - 1; }
+      res.writeHead(206, {
+        'Content-Type': type,
+        'Content-Length': end - start + 1,
+        'Content-Range': `bytes ${start}-${end}/${total}`,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*'
+      });
+      return res.end(data.subarray(start, end + 1));
+    }
+    send(res, 200, data, type);
   });
 });
 

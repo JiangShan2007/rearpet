@@ -24,6 +24,12 @@ video/
 *.mov
 *.mkv
 
+# ...but the work-scene clips ARE product assets and must ship in the repo.
+# (Without these two lines the *.mp4 rule above silently drops them and the
+#  APK builds fine in-tree while a fresh clone has no video at all.)
+!server/pet/vid/
+!server/pet/vid/*.mp4
+
 # ---- python -----------------------------------------------------------------
 __pycache__/
 *.pyc

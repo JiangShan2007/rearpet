@@ -92,8 +92,12 @@ public class LocalAssets {
         String requestLine = r.readLine();
         if (requestLine == null) return;
         String h;
+        String rangeHeader = null;
         while ((h = r.readLine()) != null && h.length() > 0) {
-            // 丢掉请求头
+            // 只留 Range：<video> 会拿它来分片拉流，其余头丢掉
+            if (h.regionMatches(true, 0, "Range:", 0, 6)) {
+                rangeHeader = h.substring(6).trim();
+            }
         }
 
         String[] parts = requestLine.split(" ");
@@ -149,7 +153,51 @@ public class LocalAssets {
                     + " (" + body.length + " bytes)");
         }
         boolean noCache = path.endsWith(".html");
-        send(sock, 200, mime(path), body, noCache);
+        String type = mime(path);
+        // 视频走 206 分片：MediaPlayer 靠它 seek / 循环；资产才 1MB，整读再切片最省事
+        if (rangeHeader != null && type.startsWith("video/")) {
+            sendRange(sock, type, body, rangeHeader, noCache);
+            return;
+        }
+        send(sock, 200, type, body, noCache);
+    }
+
+    /** 只支持单段 bytes=start-end（含 open 端），够 MediaPlayer 用了。 */
+    private static void sendRange(Socket sock, String type, byte[] body,
+                                  String rangeHeader, boolean noCache) throws IOException {
+        int total = body.length;
+        int start = 0, end = total - 1;
+        String spec = rangeHeader;
+        if (spec.regionMatches(true, 0, "bytes=", 0, 6)) spec = spec.substring(6);
+        int dash = spec.indexOf('-');
+        if (dash >= 0) {
+            try {
+                String a = spec.substring(0, dash).trim();
+                if (a.length() > 0) start = Integer.parseInt(a);
+            } catch (Exception ignored) { }
+            try {
+                String b = spec.substring(dash + 1).trim();
+                if (b.length() > 0) end = Integer.parseInt(b);
+            } catch (Exception ignored) { }
+        }
+        if (start < 0) start = 0;
+        if (end >= total) end = total - 1;
+        if (start > end) { start = 0; end = total - 1; }
+
+        OutputStream o = sock.getOutputStream();
+        StringBuilder sb = new StringBuilder();
+        sb.append("HTTP/1.1 206 Partial Content\r\n");
+        sb.append("Content-Type: ").append(type).append("\r\n");
+        sb.append("Content-Length: ").append(end - start + 1).append("\r\n");
+        sb.append("Content-Range: bytes ").append(start).append('-').append(end)
+                .append('/').append(total).append("\r\n");
+        sb.append("Accept-Ranges: bytes\r\n");
+        sb.append("Access-Control-Allow-Origin: *\r\n");
+        sb.append("Cache-Control: ").append(noCache ? "no-store" : "max-age=86400").append("\r\n");
+        sb.append("Connection: close\r\n\r\n");
+        o.write(sb.toString().getBytes("UTF-8"));
+        o.write(body, start, end - start + 1);
+        o.flush();
     }
 
     private static void send(Socket sock, int code, String type, byte[] body, boolean noCache)
@@ -176,6 +224,9 @@ public class LocalAssets {
         if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "image/jpeg";
         if (p.endsWith(".webp")) return "image/webp";
         if (p.endsWith(".svg")) return "image/svg+xml";
+        // 干活场景的循环视频：少这两条会退到 octet-stream，<video> 直接不播
+        if (p.endsWith(".mp4")) return "video/mp4";
+        if (p.endsWith(".webm")) return "video/webm";
         if (p.endsWith(".json")) return "application/json; charset=utf-8";
         if (p.endsWith(".css")) return "text/css; charset=utf-8";
         if (p.endsWith(".js")) return "application/javascript; charset=utf-8";

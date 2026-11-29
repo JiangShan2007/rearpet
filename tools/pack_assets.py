@@ -25,6 +25,9 @@ FILES = [
     "img/walk_sheet24.webp",
     "img/turn_sheet.webp",
     "img/idle_sheet.webp",
+    # 干活场景的两段真视频：intro（她走进工位坐下）只播一次，loop（敲键盘）循环
+    "vid/work_intro.mp4",
+    "vid/work_loop.mp4",
 ]
 
 
@@ -54,9 +57,9 @@ def main():
             with open(path, "rb") as f:
                 data = f.read()
             total += len(data)
-            # PNG / WebP 已经压缩过，直接 store；html 用 deflate
+            # PNG / WebP / MP4 已经压缩过，直接 store；html 用 deflate
             comp = (zipfile.ZIP_STORED
-                    if name.lower().endswith((".png", ".webp"))
+                    if name.lower().endswith((".png", ".webp", ".mp4"))
                     else zipfile.ZIP_DEFLATED)
             zout.writestr("assets/pet/" + name, data, compress_type=comp)
 

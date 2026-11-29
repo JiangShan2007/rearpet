@@ -62,6 +62,17 @@
   /* 宠物锚点：可见区中心，bottom-center */
   #petwrap{position:absolute;left:65.15%;bottom:22%;width:0;height:0;z-index:5;}
 
+  /* 干活场景：两段真视频（她走进工位 → 坐下敲键盘）。
+     衔接靠"精确站位"而不是硬切：视频 t=0 那一帧里她的包围盒中心在 80.7%、
+     脚底在 79.2%，换算到 347x212 是 cx=279 / feet=168；而立绘锚点在
+     cx=225.9 / feet=164.6 —— 差 dx=53.1 / dy=3.4。
+     走位那一步用 inline transform 做（见 workStart），因为漫游/拖拽也是
+     inline，CSS 类的 transform 会被它们盖掉。 */
+  #vWorkIntro,#vWorkLoop{position:absolute;left:0;top:0;width:100%;height:100%;
+    z-index:2;object-fit:cover;opacity:0;pointer-events:none;transition:opacity .3s linear;}
+  #vWorkIntro.on,#vWorkLoop.on{opacity:1;}
+  #petwrap.inwork{opacity:0;transition:opacity .2s linear;}
+
   #shadow{position:absolute;left:-41px;bottom:-4px;width:82px;height:15px;
     border-radius:50%;
     background:radial-gradient(50% 50% at 50% 50%,rgba(120,170,255,.45),rgba(0,0,0,0) 72%);
@@ -400,6 +411,11 @@
   <div id="horizon"></div>
   <div id="glow"></div>
 
+  <!-- 干活场景：intro 只播一次（走过去坐下），loop 循环（敲键盘）。两者都在
+       3.0s 处衔接，且 loop 的首尾帧差在压缩噪声级别，接缝看不出来。 -->
+  <video id="vWorkIntro" src="vid/work_intro.mp4" muted playsinline preload="auto"></video>
+  <video id="vWorkLoop"  src="vid/work_loop.mp4"  muted playsinline preload="auto" loop></video>
+
   <div id="petwrap" class="state-idle">
     <div id="shadow"></div>
     <div id="squash">
@@ -676,6 +692,77 @@ window.onerror = function(msg, src, line, col){
     wrap.classList.add('state-' + s);
   }
 
+  /* ---------- 干活场景：两段真视频 ----------
+     进 working：立绘先走到视频 t=0 里她的站位（.prework，53.1/3.4 px），
+     到位后 intro 起来、立绘淡出（.inwork）。intro 播完自动切 loop（敲键盘循环）。
+     出 working：视频淡出，立绘在"透明状态"下走回原位，到站再显形 —— 看不见瞬移。 */
+  var WORK_DX = 53.1, WORK_DY = 3.4;
+  var wIntro = document.getElementById('vWorkIntro');
+  var wLoop  = document.getElementById('vWorkLoop');
+  var workOn = false, workT = null, workT2 = null;
+
+  function playWork(el){
+    if (!el) return;
+    try { el.currentTime = 0; } catch(e){}
+    var p = el.play();
+    if (p && p.catch) p.catch(function(){});   // 自动播放被拦就静默降级，别抛异常
+    el.classList.add('on');
+  }
+
+  function workStart(){
+    if (workOn || !wIntro) return;
+    workOn = true;
+    clearTimeout(workT); clearTimeout(workT2);
+
+    // 1) 先走到视频 t=0 里她的站位。
+    //    必须写成 inline transform：漫游（walkTo）和拖拽（applyPos）也都是 inline，
+    //    用 CSS 类会被它们整条盖掉 —— 这点踩过，表现为"立绘根本没动、和视频里的她并排站着"。
+    //    注意这里是**绝对**位移（相对 65.15% 锚点 226px），不是 pos.x 的叠加：
+    //    目标是钉死在视频那一帧的她身上，跟她被拖到过哪儿无关。
+    wrap.style.transition = 'transform .34s cubic-bezier(.42,0,.58,1),opacity .2s linear';
+    wrap.style.transform = 'translate(' + WORK_DX + 'px,' + WORK_DY + 'px)';
+
+    // 2) 到位后交叉淡入：工位场景起来，立绘同时淡出。
+    //    等 .34s 走完再切，否则立绘还在路上、视频已经在 80.7% 那一点，会错开成"双影"。
+    workT = setTimeout(function(){
+      if (!workOn) return;
+      if (wLoop) wLoop.classList.remove('on');
+      playWork(wIntro);
+      wrap.classList.add('inwork');
+    }, 360);
+  }
+
+  function workStop(){
+    if (!workOn) return;
+    workOn = false;
+    clearTimeout(workT); clearTimeout(workT2);
+
+    // 1) 场景淡出
+    if (wIntro) { wIntro.classList.remove('on'); try { wIntro.pause(); } catch(e){} }
+    if (wLoop)  { wLoop.classList.remove('on');  try { wLoop.pause();  } catch(e){} }
+
+    // 2) 保持透明状态下走回原位（这样看不到瞬移），但别等走完才显形 ——
+    //    走完再淡入会留出约 0.25s 的纯空画面（踩过）。让淡入和视频淡出交叉，
+    //    看起来就是"她从工位那边走回来"，而不是"场景消失、人闪现"。
+    wrap.style.transition = 'transform .34s cubic-bezier(.42,0,.58,1),opacity .2s linear';
+    wrap.style.transform = 'translate(' + pos.x.toFixed(1) + 'px,' + pos.y.toFixed(1) + 'px)';
+    workT = setTimeout(function(){
+      if (workOn) return;
+      wrap.classList.remove('inwork');
+      workT2 = setTimeout(function(){
+        if (!workOn) wrap.style.transition = '';
+      }, 300);
+    }, 150);
+  }
+
+  if (wIntro) {
+    wIntro.addEventListener('ended', function(){
+      if (!workOn) return;
+      wIntro.classList.remove('on');
+      playWork(wLoop);                      // loop 元素带 loop 属性，自己循环
+    });
+  }
+
   function applyState(s){
     if(s === cur) return;
     cur = s;
@@ -685,6 +772,7 @@ window.onerror = function(msg, src, line, col){
     if(s === 'done') makeSparkles();
     setStatus(statusFor(s), s === 'waiting' || s === 'error');
     if(s !== 'working') setView(frontView());
+    if (s === 'working') workStart(); else workStop();
   }
 
   var RX_CLASSES = ['rx-startle','rx-hop','rx-lean','rx-shiver','rx-spin',

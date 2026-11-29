@@ -13,6 +13,7 @@
 # Never let git touch binary assets.
 *.png  binary
 *.webp binary
+*.mp4  binary
 *.apk  binary
 *.keystore binary
 *.idsig binary
