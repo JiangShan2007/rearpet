@@ -112,6 +112,24 @@ Say "--- petd.log (tail) ---"
 # "paused on purpose" flag so autorecover.ps1 may resume watching.
 # NOTE: this comment must stay ASCII. PS 5.1 decodes .ps1 as GBK, and a UTF-8
 # Chinese comment here ate the line break and swallowed the rm command below.
-& $adb @adbArgv shell "rm -f /storage/emulated/0/Android/data/com.rearpet.pet/files/paused" 2>$null | Out-Null
+#
+# Also VERIFY the rm: on external storage the delete can silently fail (FUSE
+# ownership), and a leftover flag does not break anything visible -- it just
+# makes the watchdog skip every tick forever, which is very hard to notice.
+# Seen for real: paused was still there after a deploy, watchdog sat idle.
+$pausedPath = "/storage/emulated/0/Android/data/com.rearpet.pet/files/paused"
+& $adb @adbArgv shell "rm -f $pausedPath" 2>$null | Out-Null
+$stillPaused = & $adb @adbArgv shell "ls $pausedPath 2>/dev/null" 2>$null
+if ("$stillPaused" -match 'paused') {
+    # second attempt, and say so loudly instead of pretending it worked
+    & $adb @adbArgv shell "rm -f $pausedPath" 2>$null | Out-Null
+    $stillPaused = & $adb @adbArgv shell "ls $pausedPath 2>/dev/null" 2>$null
+}
 Say ""
-Say "(autorecover: paused flag cleared - the watchdog may resume)"
+if ("$stillPaused" -match 'paused') {
+    Say "WARNING: could not clear the paused flag at $pausedPath"
+    Say "         autorecover.ps1 will keep skipping. Remove it by hand, or"
+    Say "         run: adb shell rm -f $pausedPath"
+} else {
+    Say "(autorecover: paused flag cleared - the watchdog may resume)"
+}

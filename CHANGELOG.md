@@ -27,6 +27,10 @@
   `LocalAssets.java` 和 `server.js` 都补了 `video/mp4`（顺便补了缺失的 `image/webp`）。
 - **内置服务不支持 Range 请求**：MediaPlayer 拉 http 视频通常要 206 分片才能 seek/循环。
   `LocalAssets.java` 加了 `Range: bytes=a-b` 处理（整个文件本来就读在内存里，切片即可）。
+- **`install.ps1` 清 `paused` 标记可能静默失败**（严重，会让看门狗永久失效）：
+  外部存储上 `rm` 偶尔不生效，而残留的标记不会让任何东西报错 ——
+  看门狗只是每轮都跳过，表现为「重启自动恢复没了」但完全看不出来。
+  现在 `rm` 之后会 `ls` 复核，还在就重试一次，仍失败则明确打 WARNING 并给出处理命令。
 
 ### 踩坑记录（都写进代码注释了）
 - 走位不能用 CSS 类设 `transform`：漫游 `walkTo` 和拖拽 `applyPos` 都写 inline style，
