@@ -69,7 +69,7 @@
      走位那一步用 inline transform 做（见 workStart），因为漫游/拖拽也是
      inline，CSS 类的 transform 会被它们盖掉。 */
   #vWorkIntro,#vWorkLoop{position:absolute;left:0;top:0;width:100%;height:100%;
-    z-index:2;object-fit:cover;opacity:0;pointer-events:none;transition:opacity .3s linear;}
+    z-index:2;object-fit:cover;opacity:0;pointer-events:none;transition:opacity .2s linear;}
   #vWorkIntro.on,#vWorkLoop.on{opacity:1;}
   #petwrap.inwork{opacity:0;transition:opacity .2s linear;}
 
@@ -699,7 +699,7 @@ window.onerror = function(msg, src, line, col){
   var WORK_DX = 53.1, WORK_DY = 3.4;
   var wIntro = document.getElementById('vWorkIntro');
   var wLoop  = document.getElementById('vWorkLoop');
-  var workOn = false, workT = null, workT2 = null;
+  var workOn = false, workT = null, workT2 = null, workT3 = null;
 
   function playWork(el){
     if (!el) return;
@@ -712,47 +712,65 @@ window.onerror = function(msg, src, line, col){
   function workStart(){
     if (workOn || !wIntro) return;
     workOn = true;
-    clearTimeout(workT); clearTimeout(workT2);
+    clearTimeout(workT); clearTimeout(workT2); clearTimeout(workT3);
 
-    // 1) 先走到视频 t=0 里她的站位。
-    //    必须写成 inline transform：漫游（walkTo）和拖拽（applyPos）也都是 inline，
-    //    用 CSS 类会被它们整条盖掉 —— 这点踩过，表现为"立绘根本没动、和视频里的她并排站着"。
-    //    注意这里是**绝对**位移（相对 65.15% 锚点 226px），不是 pos.x 的叠加：
-    //    目标是钉死在视频那一帧的她身上，跟她被拖到过哪儿无关。
-    wrap.style.transition = 'transform .34s cubic-bezier(.42,0,.58,1),opacity .2s linear';
+    // 1) 真的走过去：切走路帧 + 线性平移。
+    //    速度沿用漫游的手感（1px/24ms），53.1px 约 1.27s ——
+    //    第一版只用过渡滑过去，没有迈步，看着像被拖走的，很假。
+    var dur = Math.round(WORK_DX * 24);
+    startWalkAnim();                 // 关掉立绘，播真实走路帧
+    setMirror(WORK_DX > 0);          // 视频里她朝左，向右走要镜像
+    wrap.style.transition = 'transform ' + dur + 'ms linear';
     wrap.style.transform = 'translate(' + WORK_DX + 'px,' + WORK_DY + 'px)';
 
-    // 2) 到位后交叉淡入：工位场景起来，立绘同时淡出。
-    //    等 .34s 走完再切，否则立绘还在路上、视频已经在 80.7% 那一点，会错开成"双影"。
+    // 2) 站定（切回站立立绘），停一下，再和视频交叉淡入。
+    //    不用等 .34s 那种短过渡：现在是真的走，到位时脚是落地的。
     workT = setTimeout(function(){
       if (!workOn) return;
-      if (wLoop) wLoop.classList.remove('on');
-      playWork(wIntro);
-      wrap.classList.add('inwork');
-    }, 360);
+      stopWalkAnim();                // 走路帧 -> 站立立绘
+      workT2 = setTimeout(function(){
+        if (!workOn) return;
+        if (wLoop) wLoop.classList.remove('on');
+        playWork(wIntro);
+        wrap.classList.add('inwork');
+      }, 160);
+    }, dur + 80);
   }
 
   function workStop(){
     if (!workOn) return;
     workOn = false;
-    clearTimeout(workT); clearTimeout(workT2);
+    clearTimeout(workT); clearTimeout(workT2); clearTimeout(workT3);
 
-    // 1) 场景淡出
+    // 1) 场景淡出（.2s）
     if (wIntro) { wIntro.classList.remove('on'); try { wIntro.pause(); } catch(e){} }
     if (wLoop)  { wLoop.classList.remove('on');  try { wLoop.pause();  } catch(e){} }
 
-    // 2) 保持透明状态下走回原位（这样看不到瞬移），但别等走完才显形 ——
-    //    走完再淡入会留出约 0.25s 的纯空画面（踩过）。让淡入和视频淡出交叉，
-    //    看起来就是"她从工位那边走回来"，而不是"场景消失、人闪现"。
-    wrap.style.transition = 'transform .34s cubic-bezier(.42,0,.58,1),opacity .2s linear';
-    wrap.style.transform = 'translate(' + pos.x.toFixed(1) + 'px,' + pos.y.toFixed(1) + 'px)';
+    // 2) 她先在工位那一点显形（站立），再迈步走回原位。
+    //    显形要单独给 opacity 过渡：.inwork 的 transition 写在这个类里，
+    //    一 remove 就没了，会瞬间变回不透明（踩过）。
+    //    这里压后 130ms 才开始淡入：如果整段和视频淡出重叠，中间会有半秒
+    //    "两个她"（一个还坐在工位里、一个已经站在旁边）的重影。
     workT = setTimeout(function(){
       if (workOn) return;
+      wrap.style.transition = 'opacity .18s linear';
       wrap.classList.remove('inwork');
-      workT2 = setTimeout(function(){
-        if (!workOn) wrap.style.transition = '';
-      }, 300);
-    }, 150);
+    }, 130);
+
+    // 3) 显形之后再迈步走回
+    workT2 = setTimeout(function(){
+      if (workOn) return;
+      var dd = Math.round(WORK_DX * 18);      // 回程比去时快一点，别让空画面拖太久
+      startWalkAnim();
+      setMirror(false);                       // 向左走回去
+      wrap.style.transition = 'transform ' + dd + 'ms linear';
+      wrap.style.transform = 'translate(' + pos.x.toFixed(1) + 'px,' + pos.y.toFixed(1) + 'px)';
+      workT3 = setTimeout(function(){
+        if (workOn) return;
+        stopWalkAnim();
+        wrap.style.transition = '';
+      }, dd + 80);
+    }, 330);
   }
 
   if (wIntro) {
