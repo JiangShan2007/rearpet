@@ -748,7 +748,12 @@ window.onerror = function(msg, src, line, col){
 
     // 正在放"戳反应"就一起收掉，否则它会挂在最上面挡住整个场景
     pokeBusy = false;
-    if (wPoke) { wPoke.classList.remove('on'); try { wPoke.pause(); } catch(e){} }
+    clearTimeout(pokeWatch);
+    if (wPoke) {
+      wPoke.classList.remove('on');
+      try { wPoke.pause(); } catch(e){}
+      try { wPoke.currentTime = 0; } catch(e){}
+    }
 
     // 1) 场景淡出（.2s）
     if (wIntro) { wIntro.classList.remove('on'); try { wIntro.pause(); } catch(e){} }
@@ -798,22 +803,52 @@ window.onerror = function(msg, src, line, col){
      横向位置已经裁剪对齐到 79.8%（平时 80.7%），所以"跳"只在景别，不在位置。
      别为了让桌子一样大去改它；真要改只能重新生成同机位的素材。 */
   var wPoke = document.getElementById('vWorkPoke');
-  var pokeBusy = false, loopResumeAt = 0;
+  var pokeBusy = false, loopResumeAt = 0, pokeWatch = 0;
 
   function workPoke(){
-    if (pokeBusy || !workOn || !wPoke) return;
+    if (!workOn || !wPoke) {
+      // 戳了却没反应时，日志里要能一眼看出是哪一条挡住的
+      console.log('[workPoke] skipped busy=' + pokeBusy + ' workOn=' + workOn + ' video=' + !!wPoke);
+      return;
+    }
+    // 上一次"抬头"如果没正常收尾（视频被暂停、卡在末尾，ended 就不会再来），
+    // pokeBusy 会永远是 true —— 那之后怎么戳都没反应。这里先把它修掉。
+    if (pokeBusy) {
+      var dur = wPoke.duration || 0;
+      var dead = wPoke.paused || wPoke.ended || (dur > 0 && wPoke.currentTime >= dur - 0.05);
+      if (!dead) { console.log('[workPoke] already playing, ignore'); return; }  // 正常在播就别打断
+      console.log('[workPoke] recover stuck pokeBusy (paused=' + wPoke.paused
+        + ' ended=' + wPoke.ended + ' t=' + wPoke.currentTime.toFixed(2) + ')');
+      pokeBusy = false;
+    }
     pokeBusy = true;
+    // 每次都从第一帧开始。不重置的话，视频停在末尾时 play() 会立刻 ended，
+    // 看上去就是"戳了没反应"（踩过）。
+    try { wPoke.currentTime = 0; } catch(e){}
     // 记住循环进度，回来时接着放，别从头开始
     loopResumeAt = (wLoop && !wLoop.paused) ? wLoop.currentTime : 0;
     if (wIntro) { wIntro.classList.remove('on'); try { wIntro.pause(); } catch(e){} }
     if (wLoop)  { wLoop.classList.remove('on');  try { wLoop.pause();  } catch(e){} }
     playWork(wPoke);
+    console.log('[workPoke] play (resume@' + (loopResumeAt || 0).toFixed(2) + 's)');
+    // 看门狗：4 秒后还没结束就当它废了，强制收尾，别把后面所有的戳都堵死
+    clearTimeout(pokeWatch);
+    pokeWatch = setTimeout(function(){
+      if (!pokeBusy) return;
+      console.log('[workPoke] watchdog: ended never fired, forcing end');
+      workPokeEnd();
+    }, 4000);
   }
 
   function workPokeEnd(){
+    clearTimeout(pokeWatch);
     if (!pokeBusy) return;
     pokeBusy = false;
-    if (wPoke) { wPoke.classList.remove('on'); try { wPoke.pause(); } catch(e){} }
+    if (wPoke) {
+      wPoke.classList.remove('on');
+      try { wPoke.pause(); } catch(e){}
+      try { wPoke.currentTime = 0; } catch(e){}   // 复位，下一次从头播
+    }
     if (!workOn || !wLoop) return;
     wLoop.hidden = false;
     wLoop.classList.add('on');
@@ -889,6 +924,8 @@ window.onerror = function(msg, src, line, col){
   var suppressUntil = 0;
 
   function poke(source){
+    console.log('[poke] src=' + source + ' cur=' + cur + ' workOn=' + workOn
+      + ' pokeBusy=' + pokeBusy + ' view=' + curView);
     if(cur === 'offline') return;          // 灰掉了，不理你
 
     var now = Date.now();
@@ -929,6 +966,24 @@ window.onerror = function(msg, src, line, col){
   window.__setState = applyState;
   window.__setSay  = say;
   window.__rx      = react;      // 调试/预览用：直接触发指定动作
+
+  /* 出 bug 时用得上：把内部状态捞出来看。
+     电脑上： /cmd?js=fetch('/err?m='+encodeURIComponent(JSON.stringify(window.__petDbg())))
+     这样不插线、不加断点也能知道当时 cur/workOn/pokeBusy 是什么。 */
+  window.__petDbg = function(){
+    return {
+      cur: cur, workOn: workOn, pokeBusy: pokeBusy, curView: curView,
+      lastPoke: lastPoke, suppressAt: suppressUntil,
+      introOn: !!wIntro && wIntro.classList.contains('on'),
+      loopOn: !!wLoop && wLoop.classList.contains('on'),
+      pokeOn: !!wPoke && wPoke.classList.contains('on'),
+      introPaused: wIntro ? wIntro.paused : null,
+      loopPaused: wLoop ? wLoop.paused : null,
+      loopTime: wLoop ? wLoop.currentTime : null,
+      bubble: document.getElementById('bubble') ? document.getElementById('bubble').textContent : null,
+      href: location.href
+    };
+  };
 
   /* ---------- 眨眼（矢量眼睑，快开快合） ---------- */
   var lids = document.getElementById('lids');
@@ -982,6 +1037,8 @@ window.onerror = function(msg, src, line, col){
   function endDrag(cancelled){
     if (!drag) return;
     var isTap = !cancelled && drag.moved < 8 && (Date.now() - drag.t) < 450;
+    console.log('[drag] cancel=' + cancelled + ' moved=' + Math.round(drag.moved)
+      + ' dt=' + (Date.now() - drag.t) + 'ms -> tap=' + isTap);
     drag = null;
     wrap.classList.remove('dragging');
     setView('front');
@@ -998,6 +1055,7 @@ window.onerror = function(msg, src, line, col){
   }
 
   hit.addEventListener('pointerdown', function(e){
+    console.log('[tap] pointerdown primary=' + e.isPrimary + ' at ' + Math.round(e.clientX) + ',' + Math.round(e.clientY));
     // 第二根手指落下 = 这是手势（背屏双指上/下滑切换官方背屏），
     // 不是戳宠物。立刻放弃这次拖拽：既不跟着走，也不触发 poke。
     if (!e.isPrimary) {
@@ -1211,6 +1269,8 @@ window.onerror = function(msg, src, line, col){
         if(bridgeDown){ bridgeDown = false; pollGap = 800; }
         applyState(j.state || 'idle');
         if(j.pokeAt && j.pokeAt !== lastPoke){
+          console.log('[remote-poke] pokeAt=' + j.pokeAt + ' last=' + lastPoke
+            + ' suppress=' + suppressUntil + ' now=' + Date.now());
           lastPoke = j.pokeAt;
           if(Date.now() > suppressUntil) poke('remote');
         }
