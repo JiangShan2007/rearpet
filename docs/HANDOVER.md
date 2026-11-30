@@ -1,6 +1,6 @@
 # 交接：小米背屏宠物（rearpet）
 
-> 写于 2026-11-30 22:15。给"新会话里的我"看：读这一份就能接着干，不用翻旧对话。
+> 写于 2026-11-30 22:15，22:40 按最新进展改过。给"新会话里的我"看：读这一份就能接着干，不用翻旧对话。
 
 ## 这是什么
 
@@ -17,14 +17,16 @@ AI 的状态（干活 / 等待 / 完成 / 出错）变表情和动作。
 | 项 | 值 |
 |---|---|
 | 已发布版本 | **v0.5.4**（Latest），https://github.com/JiangShan2007/rearpet/releases/tag/v0.5.4 |
-| 代码基线 | `3960e1b` + 一个未验证的 native nudge 改动（见下） |
-| APK | `E:\rearpet-github\rearpet.apk`，约 5MB，用 `E:\rearpet\debug.keystore` 签名 |
-| 手机 | 交接时**没连**（USB 调试掉了，需重新插线并在通知栏选「传输文件」） |
-| 桥接服务 | `node E:\rearpet-github\server\server.js` → 8080 |
+| 代码基线 | `f9bb63c`（已 push）：轮询根治 + 回执化 nudge，**尚未发布** |
+| APK | `E:\rearpet-github\rearpet.apk`，约 5MB，用 `E:\rearpet\debug.keystore` 签名（含本次改动） |
+| 手机 | 交接时**没连**（`adb devices` 空，USB 调试要重新插线并在通知栏选「传输文件」） |
+| 桥接服务 | `node E:\rearpet-github\server\server.js` → 8080（交接时在跑，pid 会变） |
 | 看门狗 | 交接时**没在跑**，重启用 `daemon\autostart.ps1 -Install` 再 `wscript` 启动 |
 
 ## 已经做完的
 
+- **页面"永久冻住"根因修复**（`f9bb63c`，未发布）：XHR 原生超时 + 页面断路器 +
+  回执化 nudge，并顺手修掉「电脑一关机宠物就被反复 reload」。详见下面第 1 条。
 - **干活场景**（v0.5.4 的核心）：真视频，走过去 → 坐下 → 敲键盘 → 走回来
   - `server/pet/vid/work_intro.mp4`（3.0s，走进来坐下，只播一次）
   - `server/pet/vid/work_loop.mp4`（3.4s，敲键盘，循环）
@@ -35,31 +37,51 @@ AI 的状态（干活 / 等待 / 完成 / 出错）变表情和动作。
 
 ## 未完成（新会话从这儿接）
 
-### 1. 页面"卡死"根治（最要紧，做到一半）
+### 1. 页面"卡死"根治 —— **代码已根治，只差真机复验**
 
 **现象**：背屏停在最后一个状态，之后服务端怎么改都不动。一旦发生就是永久的。
 
-**根因（已查清）**：Chrome 的 **intensive throttling**。页面一段时间没交互后，
-它的 `setTimeout` 会被压到每分钟一次。而页面所有重试/超时/心跳都建在 `setTimeout` 上 ——
-一旦 `fetch` 挂住，连"取消它"的计时器都跑不起来，`polling` 标志永远为 true，
-`poll()` 直接 return，形同死机。
+**根因（已彻底查清，并写成了自动化测试）**：Chrome 的 intensive throttling 把页面
+`setTimeout` 压到每分钟一次。旧代码用 `fetch + setTimeout(abort)` 做超时 —— 计时器一冻，
+abort 永不触发，请求永远挂着，`polling` 永远 true，`__forcePoll()` 每次都直接 return。
 
-**已做的三层**（都在代码里）：
-1. `index.html`：`fetch` 加 `AbortController` 6 秒超时 + `polling` 防重入
-2. `index.html`：心跳自愈，超过 15 秒无成功往返 → `location.reload()`（限流 3 次/分钟）
-3. `MainActivity.java`：**native 每秒 `evaluateJavascript("window.__forcePoll()")`**
-   （原生 Handler 不受节流），并把页面回报的 `lastOkAgo` 检查一遍，
-   超过 20 秒就 `web.reload()`
+**现在有四层**（`f9bb63c`）：
 
-**卡在哪**：第 3 层写完、编译通过，但**没验证完**。测试时发现 nudge 只跑了 1~2 次就
-不再打日志（怀疑 `evaluateJavascript` 卡住主线程，或 App 被系统限制），
-交接时手机还没连上，没法继续。
+1. **XHR 原生超时**（5s）替代 fetch：网络栈自己计时，不受节流影响
+   —— 实测「计时器全冻住」时它 4.6s 照样把挂住的请求放掉。
+2. **`__forcePoll()` 断路器**：在飞超过 8s 就硬解开 `polling` 重发，页面自报 `breaks=`。
+3. **native 回执化 nudge**：每脚带回 `__petPoll()` 的 `polling/inflightMs/lastOkAgo/breaks/down`；
+   logcat 每 10 秒一行 `nudge #N acked=… streak=…`，连续 3 脚没回话打 `nudge unacked`。
+   桥接不通时自动放慢到 3 秒一脚。
+4. **reload 判据改了**：只有「请求卡死超过 15 秒」才 reload。
+   以前按「15 秒没成功往返」判，**电脑一关机宠物就被每 20 秒 reload 一次**（动作永远从头开始）。
 
-**下一步**：
-- 装到手机上，看 logcat `rearpet` tag 的 `nudge #N` 是否持续（每秒一次，每 5 次打印）
-- 若 nudge 停：确认不是主线程阻塞（`dumpsys activity` 看 ANR），
-  考虑改成更低频（5 秒）或只在检测到 stale 时才 evaluate
-- 最终验收：手动 `kill` 掉桥接 node 进程 → 页面应能自己 reload 恢复，而不是永久冻住
+**已用自动化验证过**（无头 Chrome，真复现死锁）：
+
+```powershell
+node E:\rearpet-github\tools\poll-test.mjs                                          # 走 http://
+node E:\rearpet-github\tools\poll-test.mjs --url "file:///E:/rearpet-github/server/pet/index.html"  # 走内置副本
+```
+
+4 个场景全过。**这只证明页面能自愈，还没证明 native 那一脚在真机上真的持续跑**。
+
+**剩下的真机步骤**（插上 USB 之后）：
+
+```powershell
+$env:ADB = "E:\rearpet\tools\platform-tools\adb.exe"
+adb install -r E:\rearpet-github\rearpet.apk
+adb reverse tcp:8080 tcp:8080
+adb logcat -c
+adb logcat -s rearpet | Select-String "nudge|breaker|reloading"
+```
+
+- 期望：每 10 秒一行 `nudge #10 acked=10 streak=0 {...}`；`acked` 应该一直跟着 `#N` 涨。
+- 若 `streak` 涨到 3：说明 `evaluateJavascript` 的回调被丢了，看 `dumpsys activity` 有没有 ANR；
+  真到那一步，退路是改成「只在 `inflightMs` 变大时才 evaluate」。
+- 验收：`kill` 掉电脑上的桥接 node 进程 → 画面应**继续玩**（不是 reload，也不该冻住）；
+  再启回来 → 下一次轮询自动接上。
+- 想验死锁自愈：`adb shell "am force-stop com.rearpet.pet"` 之后重新拉起，
+  或在页面上跑 `/cmd?js=window.setTimeout=function(){}` 把计时器掐掉再看它活不活。
 
 ### 2. V1.0 = 状态接入真实 DSH
 
@@ -67,6 +89,9 @@ AI 的状态（干活 / 等待 / 完成 / 出错）变表情和动作。
 V1.0 的定义是：**能真实反映 DeepSeek Harness 在干什么**（干活/等待/完成/出错）。
 
 这条路用户明确说过**等状态能互联再发 V1.0**，所以别提前发。
+
+`server/server.js` 顶上有一行注释写着"M3 会由 DSH 插件推送真实状态替换这里" ——
+也就是说设计早就定了「DSH 侧往桥接推」，只是还没写。
 
 桥接接口（`server/server.js`）：
 - `GET /status` → `{state, link, pokeAt, cmd}`
@@ -114,6 +139,10 @@ Start-Process wscript.exe "`"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\
 # 先查：adb shell "dumpsys SurfaceFlinger --display-id"
 adb shell "screencap -d 4630946457447247252 -p /sdcard/x.png"
 adb pull /sdcard/x.png x.png
+
+# 轮询自愈的回归测试（不需要手机，只要桥接在 8080）
+node tools\poll-test.mjs
+node tools\poll-test.mjs --url "file:///E:/rearpet-github/server/pet/index.html"
 ```
 
 ## 设备 / 平台上的坑（都踩过，别重踩）
