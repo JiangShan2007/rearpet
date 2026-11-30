@@ -190,6 +190,10 @@ export function apply(ctx, config) {
     };
   });
 
+  // 装载时立刻推一次：桥接上可能还挂着上次的旧状态（比如 done），
+  // 只靠 60 秒一次的重推会让它一直亮着，看着像卡住。
+  push(true).catch(() => {});
+
   console.log('[rearpet] bridge plugin active -> ' + cfg.bridge
     + (cfg.dryRun ? ' (dryRun)' : ''));
 }
