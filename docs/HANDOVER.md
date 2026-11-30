@@ -17,9 +17,9 @@ AI 的状态（干活 / 等待 / 完成 / 出错）变表情和动作。
 | 项 | 值 |
 |---|---|
 | 已发布版本 | **v0.5.4**（Latest），https://github.com/JiangShan2007/rearpet/releases/tag/v0.5.4 |
-| 代码基线 | `f9bb63c` 之后又加了 V1.0 状态接入（未发版），**发版前必须先问本人** |
-| APK | `E:\rearpet-github\rearpet.apk`，约 5MB，用 `E:\rearpet\debug.keystore` 签名 |
-| 手机 | 交接时**没连**（`adb devices` 空，USB 调试要重新插线并在通知栏选「传输文件」） |
+| 代码基线 | `3c0e3d4`（已 push）：轮询根治 + V1.0 状态接入，**未发版；发版前必须先问本人** |
+| APK | `E:\rearpet-github\rearpet.apk`，约 5MB，用 `E:\rearpet\debug.keystore` 签名（= 当前 HEAD 构建） |
+| 手机 | 2026-11-30 23:00 已连过（`d3d8e1d3`），APK 已装 v0.5.4+本次改动；USB 重插/手机重启后要重跑 `adb reverse` |
 | 桥接服务 | `node E:\rearpet-github\server\server.js` → 8080（交接时在跑，pid 会变） |
 | DSH 插件 | `dsh-plugin/rearpet-dsh-bridge`，已装进 desktop profile 并 active |
 | 看门狗 | 交接时**没在跑**，重启用 `daemon\autostart.ps1 -Install` 再 `wscript` 启动 |
@@ -38,7 +38,7 @@ AI 的状态（干活 / 等待 / 完成 / 出错）变表情和动作。
 
 ## 未完成（新会话从这儿接）
 
-### 1. 页面"卡死"根治 —— **代码已根治，只差真机复验**
+### 1. 页面"卡死"根治 —— **已完成，真机验收通过**
 
 **现象**：背屏停在最后一个状态，之后服务端怎么改都不动。一旦发生就是永久的。
 
@@ -57,34 +57,29 @@ abort 永不触发，请求永远挂着，`polling` 永远 true，`__forcePoll()
 4. **reload 判据改了**：只有「请求卡死超过 15 秒」才 reload。
    以前按「15 秒没成功往返」判，**电脑一关机宠物就被每 20 秒 reload 一次**（动作永远从头开始）。
 
-**已用自动化验证过**（无头 Chrome，真复现死锁）：
-
-```powershell
-node E:\rearpet-github\tools\poll-test.mjs                                          # 走 http://
-node E:\rearpet-github\tools\poll-test.mjs --url "file:///E:/rearpet-github/server/pet/index.html"  # 走内置副本
-```
-
-4 个场景全过。**这只证明页面能自愈，还没证明 native 那一脚在真机上真的持续跑**。
-
-**剩下的真机步骤**（插上 USB 之后）：
+**真机实测（2026-11-30 23:00，小米 17 Pro Max）**，一键脚本：
 
 ```powershell
 $env:ADB = "E:\rearpet\tools\platform-tools\adb.exe"
-adb install -r E:\rearpet-github\rearpet.apk
-adb reverse tcp:8080 tcp:8080
-adb logcat -c
-adb logcat -s rearpet | Select-String "nudge|breaker|reloading"
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\device-check.ps1 -Seconds 40
 ```
 
-- 期望：每 10 秒一行 `nudge #10 acked=10 streak=0 {...}`；`acked` 应该一直跟着 `#N` 涨。
-- 若 `streak` 涨到 3：说明 `evaluateJavascript` 的回调被丢了，看 `dumpsys activity` 有没有 ANR；
-  真到那一步，退路是改成「只在 `inflightMs` 变大时才 evaluate」。
-- 验收：`kill` 掉电脑上的桥接 node 进程 → 画面应**继续玩**（不是 reload，也不该冻住）；
-  再启回来 → 下一次轮询自动接上。
-- 想验死锁自愈：`adb shell "am force-stop com.rearpet.pet"` 之后重新拉起，
-  或在页面上跑 `/cmd?js=window.setTimeout=function(){}` 把计时器掐掉再看它活不活。
+结果全 PASS：
 
-### 2. V1.0 = 状态接入真实 DSH —— **已接通，只差真机看一眼**
+| 检查 | 实测 |
+|---|---|
+| 宠物在背屏前台、副屏有画面 | taskId 可见，截图 332KB（非黑屏） |
+| native nudge 持续 | `#10 / #20 / #30 / #40`，40 秒内稳定每 10 秒一行（旧版在 #6 就停了） |
+| WebView 回执 | `acked=9/19/29/…`、`streak=0`，一脚不落 |
+| 断路器 | 40 秒里**真的触发过一次**（`broke free`）—— 说明这个坑在真机上确实会发生，而且现在能自己出来 |
+| 四种状态渲染 | `working / waiting / done / error` 各截一张，见 `E:\rearpet\.tmp\device-shots\` |
+| kill 桥接 | 画面继续动（两张帧不同），**没有冻住**；重启桥接后 `link=connected` |
+
+顺带确认：宠物在前台时 `FLAG_KEEP_SCREEN_ON` **能撑住副屏常亮**（35 秒连跑没熄屏）。
+副屏自己的自动熄屏是 `subscreen_display_time=10000`（10 秒），adb 改不了（`settings put` 被拦），
+而且 `am force-stop` 之后要重新 `install.ps1` 才会回到背屏 —— 这些都不影响宠物，别去改。
+
+### 2. V1.0 = 状态接入真实 DSH —— **已接通并真机验证**
 
 `server/server.js` 原来那行注释（"M3 会由 DSH 插件推送真实状态"）已经落地了：
 
@@ -95,9 +90,10 @@ adb logcat -s rearpet | Select-String "nudge|breaker|reloading"
 - 它订阅 `session/event`（只读），映射：`turn/start→working`、
   `turn/end completed→done(6s)→waiting`、`turn/end error→error`、其余→`waiting`
 - 已验证（本机、真事件）：子会话开始 → `working`，结束 → `done`，6 秒后 → `waiting`
+- 真机已验证：DSH 在干活时背屏上她真的坐在工位敲键盘（`E:\rearpet\.tmp\device-shots\dev-awake.png`）
 - 插件自己的状态机有冒烟测试：`node dsh-plugin\rearpet-dsh-bridge\test\smoke.mjs`（9 项）
 
-**还没验的**：背屏上真的看到它走进工位、敲键盘、抬头发光。这需要手机插着。
+**还没验的**：整轮结束后的 done→waiting 在背屏上的观感（电脑这边看得到状态跳，手机上没盯着看那 6 秒）。
 
 知道但没做的（V1.0 之后可做）：
 
@@ -162,6 +158,9 @@ node tools\state-shots.mjs --states working,error
 
 # DSH 插件的状态机冒烟测试
 node dsh-plugin\rearpet-dsh-bridge\test\smoke.mjs
+
+# 真机一键验收（要插手机；约 90 秒，会 kill 一次桥接再拉起来）
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\device-check.ps1 -Seconds 40
 ```
 
 ## 设备 / 平台上的坑（都踩过，别重踩）

@@ -24,7 +24,7 @@
 - 卸载/禁用时定时器和监听随 ctx 一起摘掉
 
 真机日志里验过状态真的在跳：子会话开始干活 `working`，4~7 秒后 `done`，
-再过 6 秒 `waiting`。
+再过 6 秒 `waiting`。真机背屏上也看到了：DSH 在干活时她真的坐在工位敲键盘。
 
 ### 新增：两个不需要手机就能跑的验证脚本
 
@@ -32,6 +32,8 @@
 - `tools/state-shots.mjs`：按背屏物理分辨率（976×596）在无头 Chrome 里把
   `idle / working / waiting / done / error` 五种状态各截一张图，
   改完页面直接看有没有画歪，不用插线
+- `tools/device-check.ps1`：真机一键验收 —— 放回背屏、看 nudge 有没有断、
+  五种状态各截一张、再 `kill` 桥接确认它不会冻住
 
 ### 修复：「背屏永久冻在最后一帧」（根治，有自动化测试）
 
@@ -67,6 +69,14 @@
 node tools/poll-test.mjs
 node tools/poll-test.mjs --url "file:///E:/rearpet-github/server/pet/index.html"
 ```
+
+**真机实测（小米 17 Pro Max，2026-11-30 23:00）**，`tools/device-check.ps1` 全 PASS：
+
+- nudge 40 秒里连报 `#10 / #20 / #30 / #40`，`acked` 一路跟涨、`streak=0`
+  （旧版在 `#6` 就再没日志了）
+- **断路器在真机上真的触发过一次** —— 这个坑不是推测，确实会发生，而且现在能自己出来
+- `kill` 掉桥接：画面继续动（两张帧不同），没冻住；重启桥接后自动 `connected`
+- 顺带确认 `FLAG_KEEP_SCREEN_ON` 能把副屏撑住常亮（副屏自己的自动熄屏是 10 秒）
 
 ### 新增：干活时戳一下，她真的抬头看你
 
