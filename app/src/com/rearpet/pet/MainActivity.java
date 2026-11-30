@@ -59,7 +59,16 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     /** 每秒踢一次页面轮询；null 表示没装。见 startPollNudge()。 */
     private Runnable pollNudge;
-    private int nudgeCount;
+    private int nudgeCount;              // 一共踢了多少脚
+    private int nudgeAcked;              // 其中回了话的
+    private int nudgeMissStreak;         // 连续多少脚没回话（回话 = WebView 还活着）
+    private long lastNudgePostedAt;      // 上一脚是什么时候踢的
+    private long lastNudgeAckAt;         // 最近一次收到回话的时间
+    private String lastNudgeReport = ""; // 页面最近一次自报的状态（__petPoll 的 JSON）
+    private int lastBreaks = -1;         // 页面自报的断路器次数，用来发现"它死过一次"
+    private boolean noHookLogged;
+    /** 页面自报桥接不通（电脑关机 / 拔线）。这时没必要每秒踢，放慢到 3 秒，省点电 */
+    private boolean bridgeDownSeen;
     /** 上次因为「页面僵死」而重载的时间，用来限流（毫秒） */
     private long lastStaleReload = 0;
     /** 宠物画面是否已经显示出来（在主屏上就一直是 false） */
@@ -216,8 +225,15 @@ public class MainActivity extends Activity {
      * 每秒驱动一次页面轮询。页面还没建好就跳过。
      *
      * 为什么必须由原生来推：页面自己的重试、超时、心跳统统建在 setTimeout 上，
-     * 而那正是被节流的东西 —— 一旦 fetch 挂住，连"取消它"的计时器都跑不起来，
+     * 而那正是被节流的东西 —— 一旦请求挂住，连"取消它"的计时器都跑不起来，
      * 页面会永久停在 polling=true，形同死机。原生 Handler 是唯一可靠的时钟。
+     *
+     * 每个回执都带一份页面自报的状态（见 index.html 的 __petPoll）：
+     *   polling / inflightMs —— 有没有请求卡住，卡了多久
+     *   lastOkAgo            —— 上次成功往返距今多久（桥接断了也会变大，不代表卡死）
+     *   breaks               —— 页面断路器救过自己几次
+     * 有了这几项，logcat 里能直接看出"是页面冻住了"还是"只是电脑关机了"，
+     * 不用再靠猜（上一版就是因为没有回执，nudge 停在哪一步都说不清）。
      */
     private void startPollNudge() {
         if (pollNudge != null) return;      // 只装一个，别重复叠加
@@ -225,50 +241,130 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 nudgeCount++;
+
+                // 上一脚有没有回话，用"回话时间 vs 踢出时间"判断，不依赖回调顺序
+                if (lastNudgePostedAt > 0 && lastNudgeAckAt < lastNudgePostedAt) {
+                    nudgeMissStreak++;
+                } else {
+                    nudgeMissStreak = 0;
+                }
+                lastNudgePostedAt = System.currentTimeMillis();
+
                 try {
                     if (web != null) {
-                        web.evaluateJavascript(
-                            "window.__forcePoll ? window.__forcePoll() : 'no-hook'",
-                            new ValueCallback<String>() {
-                                @Override public void onReceiveValue(String v) {
-                                    if (nudgeCount % 5 == 1) {
-                                        Log.i(TAG, "nudge #" + nudgeCount + " -> " + v);
-                                    }
-                                    maybeReloadStale(v);
-                                }
-                            });
+                        web.evaluateJavascript(NUDGE_JS, new ValueCallback<String>() {
+                            @Override public void onReceiveValue(String v) {
+                                nudgeAcked++;
+                                lastNudgeAckAt = System.currentTimeMillis();
+                                onNudgeReport(v);
+                            }
+                        });
                     }
                 } catch (Throwable ignored) { }
-                ui.postDelayed(this, 1000);
+
+                // 每 10 秒一行心跳；连续 3 脚没回话立刻连打几条，别等
+                if (nudgeCount % 10 == 0) {
+                    Log.i(TAG, "nudge #" + nudgeCount + " acked=" + nudgeAcked
+                            + " streak=" + nudgeMissStreak + " " + lastNudgeReport);
+                }
+                if (nudgeMissStreak >= 3 && nudgeMissStreak <= 5) {
+                    Log.w(TAG, "nudge unacked x" + nudgeMissStreak
+                            + " (ui thread or webview stalled)");
+                }
+                // 踢了 15 脚一句都没回：先 reload 再说，这是最后的手段
+                if (nudgeMissStreak == 15) maybeReload("no ack for 15 nudges");
+
+                ui.postDelayed(this, bridgeDownSeen ? 3000L : 1000L);
             }
         };
         ui.postDelayed(pollNudge, 1500);
     }
 
-    /**
-     * 页面僵死时由原生重载它。
-     *
-     * 判据：__forcePoll() 会回报"上次成功往返距今多少秒"（lastOkAgo）。超过 20 秒
-     * 就认定页面废了，直接 reload。重建的代价是宠物回到 idle（视频走缓存，很快），
-     * 但换来的是它不会永久冻住。一分钟最多救一次，避免来回抖。
-     */
-    private void maybeReloadStale(String v) {
-        if (v == null) return;
-        int i = v.indexOf("lastOkAgo=");
-        if (i < 0) return;
-        int j = v.indexOf('s', i);
-        if (j < 0) return;
-        try {
-            int sec = Integer.parseInt(v.substring(i + 10, j));
-            if (sec > 20) {
-                long now = System.currentTimeMillis();
-                if (now - lastStaleReload > 60000) {
-                    lastStaleReload = now;
-                    Log.w(TAG, "page stale " + sec + "s, reloading webview");
-                    try { web.reload(); } catch (Throwable ignored) { }
-                }
+    /** 踢一脚：先取页面自报状态（只读），再驱动它轮询一次。两段用 | 分开。 */
+    private static final String NUDGE_JS =
+            "JSON.stringify(window.__petPoll ? window.__petPoll() : null)"
+            + " + '|' + (window.__forcePoll ? window.__forcePoll() : 'no-hook')";
+
+    private void onNudgeReport(String raw) {
+        String v = jsUnquote(raw);
+        if (v.length() == 0) return;
+        lastNudgeReport = v;
+
+        int bar = v.indexOf('|');
+        String probe = bar > 0 ? v.substring(0, bar) : "";
+        String kick = bar > 0 ? v.substring(bar + 1) : v;
+
+        if (kick.contains("no-hook") || probe.equals("null")) {
+            // 页面脚本没跑起来，或这是旧版内置副本 —— 踢也没用，留一条证据
+            if (!noHookLogged) {
+                noHookLogged = true;
+                Log.w(TAG, "page has no poll hook: " + v);
             }
-        } catch (Exception ignored) { }
+            return;
+        }
+
+        int breaks = numField(probe, "\"breaks\":");
+        if (breaks > lastBreaks) {
+            lastBreaks = breaks;
+            Log.w(TAG, "page poll was stuck and the page itself broke free (breaks="
+                    + breaks + ")");
+        }
+
+        // 只有"请求真的卡住了"才值得 reload。桥接断了（电脑关机）不算：
+        // 请求会立刻失败、轮询继续，宠物该照常玩，不该被反复重置。
+        int inflight = numField(probe, "\"inflightMs\":");
+        int ago = numField(probe, "\"lastOkAgo\":");
+        bridgeDownSeen = probe.contains("\"down\":true");
+        if (inflight > 20000) {
+            maybeReload("request stuck " + inflight + "ms (lastOkAgo=" + ago + "s)");
+        }
+    }
+
+    /**
+     * 页面僵死时由原生重载它。一分钟最多救一次，避免来回抖。
+     * 重建的代价是宠物回到 idle（视频走缓存，很快），但换来的是它不会永久冻住。
+     */
+    private void maybeReload(String why) {
+        long now = System.currentTimeMillis();
+        if (now - lastStaleReload < 60000) return;
+        lastStaleReload = now;
+        Log.w(TAG, "reloading webview: " + why);
+        try { if (web != null) web.reload(); } catch (Throwable ignored) { }
+    }
+
+    /** evaluateJavascript 回来的是 JSON 字符串字面量（带引号、转义），还原成文本。 */
+    private static String jsUnquote(String v) {
+        if (v == null) return "";
+        if (v.length() >= 2 && v.charAt(0) == '"' && v.charAt(v.length() - 1) == '"') {
+            v = v.substring(1, v.length() - 1);
+        }
+        StringBuilder sb = new StringBuilder(v.length());
+        for (int i = 0; i < v.length(); i++) {
+            char c = v.charAt(i);
+            if (c == '\\' && i + 1 < v.length()) {
+                char n = v.charAt(++i);
+                if (n == 'n') sb.append('\n');
+                else if (n == 't') sb.append('\t');
+                else sb.append(n);
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 从 {"breaks":3,...} 这种文本里取一个整数字段；取不到返回 -1。 */
+    private static int numField(String json, String key) {
+        int i = json.indexOf(key);
+        if (i < 0) return -1;
+        i += key.length();
+        int j = i;
+        while (j < json.length()) {
+            char c = json.charAt(j);
+            if (c == '-' || (c >= '0' && c <= '9')) j++;
+            else break;
+        }
+        try { return Integer.parseInt(json.substring(i, j)); } catch (Exception e) { return -1; }
     }
 
     /** 显示宠物（只在背屏上调）。 */

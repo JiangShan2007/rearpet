@@ -1160,25 +1160,54 @@ window.onerror = function(msg, src, line, col){
   var pollGap = 800;
   var lastOkAt = Date.now();      // 最后一次成功往返的时间（心跳自愈用，定义在 poll 之前）
   var polling = false;            // 防重入：native 每秒会来踢一脚，别并发打请求
+  var pollGen = 0;                // 第几轮请求；旧的那一轮回来时直接丢掉
+  var pollStartedAt = 0;          // 本轮请求是什么时候发出去的
+  var pollCtl = null;             // 取消句柄（XHR 的 abort）
+  var stuckBreaks = 0;            // 被 __forcePoll 强行解开的次数，>0 说明这页面死过
+  var STUCK_MS = 8000;            // 一轮请求超过这么久还没回来，就认定它挂了
+
+  /* 为什么不用 fetch：fetch 的超时只能靠 setTimeout(abort) 来实现，而 setTimeout
+     正是被节流的那个东西 —— 计时器一冻，abort 永远不发，请求永远挂在那儿。
+     XHR 的 timeout 由网络栈自己计时，跟页面计时器没关系，是这里唯一靠得住的超时。 */
+  function bridgeGet(path, ms){
+    return new Promise(function(resolve, reject){
+      var x = new XMLHttpRequest();
+      var done = false;
+      function fin(fn, v){
+        if(done) return;
+        done = true;
+        pollCtl = null;
+        try { fn(v); } catch(e){}
+      }
+      try {
+        x.open('GET', BRIDGE + path, true);
+        x.timeout = ms || 5000;
+      } catch(e){ return reject(e); }
+      x.onload = function(){
+        if(x.status >= 200 && x.status < 300){
+          try { fin(resolve, JSON.parse(x.responseText)); } catch(e){ fin(reject, e); }
+        } else {
+          fin(reject, new Error('http ' + x.status));
+        }
+      };
+      x.onerror   = function(){ fin(reject, new Error('net')); };
+      x.ontimeout = function(){ fin(reject, new Error('timeout')); };
+      x.onabort   = function(){ fin(reject, new Error('abort')); };
+      pollCtl = { abort: function(){ try { x.abort(); } catch(e){} } };
+      try { x.send(); } catch(e){ fin(reject, e); }
+    });
+  }
 
   function poll(){
     if (polling) return;
     polling = true;
-    // 必须给 fetch 一个超时。踩过一次：请求挂住（既不 resolve 也不 reject）时，
-    // 整条轮询链就永远停在那儿 —— .finally 不会被执行，页面就永久冻在最后一帧，
-    // 之后无论服务端怎么改状态都不动，看起来像"背屏卡死在干活画面"。
-    var ctl = null;
-    try {
-      if (typeof AbortController !== 'undefined') {
-        ctl = new AbortController();
-        setTimeout(function(){ try { ctl.abort(); } catch(e){} }, 6000);
-      }
-    } catch(e){ ctl = null; }
+    var gen = ++pollGen;
+    pollStartedAt = Date.now();
 
-    fetch(BRIDGE + '/status', {cache:'no-store', signal: ctl ? ctl.signal : undefined})
-      .then(function(r){ return r.json(); })
+    bridgeGet('/status', 5000)
       .then(function(j){
-        lastOkAt = Date.now();              // 心跳：这一轮往返成功
+        if(gen !== pollGen) return;          // 这一轮已经被判死、新的已经在跑
+        lastOkAt = Date.now();               // 心跳：这一轮往返成功
         if(bridgeDown){ bridgeDown = false; pollGap = 800; }
         applyState(j.state || 'idle');
         if(j.pokeAt && j.pokeAt !== lastPoke){
@@ -1189,17 +1218,22 @@ window.onerror = function(msg, src, line, col){
         if(j.cmd && j.cmd.id !== lastCmdId){
           lastCmdId = j.cmd.id;
           try { eval(j.cmd.js); }
-          catch(err){ fetch(BRIDGE + '/err?m=' + encodeURIComponent('cmd:' + err)).catch(function(){}); }
+          catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
         }
       })
       .catch(function(){
+        if(gen !== pollGen) return;
         if(!bridgeDown){
           bridgeDown = true;
           pollGap = 4000;          // 连不上就放慢重试，别每 0.8 秒空打一次
           applyState('idle');      // 收不到状态了，别一直停在"干活中"
         }
       })
-      .finally(function(){ polling = false; setTimeout(poll, pollGap); });
+      .then(function(){
+        if(gen !== pollGen) return;
+        polling = false;
+        setTimeout(poll, pollGap);
+      });
   }
 
   /* ---------- 心跳自愈 ----------
@@ -1211,27 +1245,64 @@ window.onerror = function(msg, src, line, col){
      光靠页面自己的计时器出不了这个坑，所以：
        1) native 每秒 evaluateJavascript 踢一脚 window.__forcePoll()（见 MainActivity），
           原生 Handler 不受 WebView 节流影响；
-       2) 页面自己也保留 setTimeout 链，作为 native 不在时的兜底；
-       3) 死马当活马医的最后一招：超过 15 秒没有一次成功往返就 reload。
+       2) 请求超时改用 XHR 的 timeout（网络栈计时，跟被节流的 setTimeout 无关）；
+       3) __forcePoll 自带断路器：请求在飞超过 8 秒就强行解开 polling 重发；
+       4) 页面自己也保留 setTimeout 链，作为 native 不在时的兜底；
+       5) 死马当活马医的最后一招：**有请求卡死超过 15 秒**才 reload。
+
+     第 5 条刻意不看"多久没成功往返"：桥接断了（电脑关机、USB 拔了）不是卡死，
+     页面调用会立刻失败、轮询继续，本地宠物应该照常玩。以前按"没往返"判，
+     结果电脑一关机宠物就每 20 秒被 reload 一次，动作永远从头开始。
   ------------------------------------------------------------ */
   window.__forcePoll = function(){
     try {
+      var now = Date.now();
+      var inflight = polling ? (now - pollStartedAt) : 0;
+      if (polling && inflight > STUCK_MS) {
+        // 走到这儿说明请求确实挂住了，而页面那只"取消它"的计时器也被节流冻掉了。
+        // 硬把 polling 解开，再放新的一轮进去 —— 这是唯一的出口。
+        stuckBreaks++;
+        console.warn('poll stuck ' + inflight + 'ms, breaker #' + stuckBreaks);
+        try { if (pollCtl) pollCtl.abort(); } catch(e){}
+        pollCtl = null;
+        polling = false;
+      }
+      var wasBusy = polling;
       poll();
-      return 'ok polling=' + polling + ' gap=' + pollGap
+      return 'ok kick=' + (wasBusy ? 0 : 1) + ' breaks=' + stuckBreaks
+           + ' gap=' + pollGap
            + ' lastOkAgo=' + Math.round((Date.now() - lastOkAt) / 1000) + 's';
     } catch(e){ return 'err:' + (e && e.message); }
+  };
+
+  /* 只读探针：给自动化测试和 logcat 看状态，本身不产生任何副作用。
+     别用它代替 __forcePoll() —— 它不踢轮询。 */
+  window.__petPoll = function(){
+    return {
+      polling: polling,
+      inflightMs: polling ? (Date.now() - pollStartedAt) : 0,
+      lastOkAgo: Math.round((Date.now() - lastOkAt) / 1000),
+      gap: pollGap,
+      breaks: stuckBreaks,
+      down: bridgeDown,
+      href: location.href
+    };
   };
 
   var reloadGuard = [];
 
   setInterval(function(){
     var now = Date.now();
-    if (now - lastOkAt < 15000) return;          // 心跳正常
+    // 只看"有没有请求卡死"。桥接断开不算卡死：请求会立刻失败、轮询继续，
+    // 本地宠物照常跑（这条以前写错了，电脑一关机宠物就被反复 reload）。
+    var stuckMs = polling ? (now - pollStartedAt) : 0;
+    if (stuckMs < 15000) return;
 
     reloadGuard = reloadGuard.filter(function(t){ return now - t < 60000; });
     if (reloadGuard.length >= 3) return;         // 一分钟内已经刷过 3 次，先别刷了
     reloadGuard.push(now);
 
+    console.warn('poll stuck ' + stuckMs + 'ms with no timeout -> reload page');
     try { location.reload(); } catch(e){}
   }, 5000);
 

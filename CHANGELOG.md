@@ -4,6 +4,41 @@
 
 ## [Unreleased]
 
+### 修复：「背屏永久冻在最后一帧」（根治，有自动化测试）
+
+现象：宠物停在最后一个状态，之后服务端怎么改都不动，而且是**永久**的。
+
+根因链条（这次才真正走完）：
+
+1. Chrome 的 intensive throttling 把页面 `setTimeout` 压到每分钟一次；
+2. 旧代码用 `fetch` + `setTimeout(abort)` 做超时 —— 计时器一冻，abort 永远不发，
+   请求永远挂着，`.finally` 不执行；
+3. `polling` 标志永远是 `true`，之后每次 `__forcePoll()` 都直接 return，形同死机。
+
+四层修法（按重要性排序）：
+
+- **超时换成 XHR 的 `timeout`**（5s）。它是网络栈自己计时的，跟被节流的
+  `setTimeout` 无关 —— 实测计时器全冻住时，它照样在 4.6s 把挂住的请求放掉。
+- **`__forcePoll()` 自带断路器**：请求在飞超过 8 秒就强行解开 `polling` 并重发，
+  页面自报 `breaks=` 计数（`>0` 说明这页面死过又被救回来）。
+- **native 每脚都带页面自报状态**（`__petPoll`：`polling` / `inflightMs` / `lastOkAgo` /
+  `breaks` / `down`），logcat 每 10 秒一行 `nudge #N acked=… streak=…`。
+  连续 3 脚没回话打 `nudge unacked`，连续 15 脚没回话才 reload —— 这次能直接看出
+  「是页面冻住」还是「只是 WebView 回调被丢了」，不用再猜。
+- **reload 判据改了**：只有「有请求卡死超过 15 秒」才 reload。以前按「15 秒没有成功
+  往返」判，结果**电脑一关机宠物就被反复 reload**（每 20 秒一次，动作永远从头开始）。
+  桥接断了不是卡死：请求立刻失败、轮询继续，本地宠物该照常玩。
+  桥接断了时 native 也把踢脚放慢到 3 秒，省点电。
+
+新增 `tools/poll-test.mjs`：在无头 Chrome 里真的复现这套死锁（掐掉全部计时器 +
+让请求像石头一样沉底），像 native 那样每秒踢一脚，断言页面能自己活过来。
+4 个场景，`http://` 与 `file://`（APK 内置副本）两种来源都跑通：
+
+```
+node tools/poll-test.mjs
+node tools/poll-test.mjs --url "file:///E:/rearpet-github/server/pet/index.html"
+```
+
 ### 新增：干活时戳一下，她真的抬头看你
 
 - 新素材 `vid/work_poke.mp4`（2.46s / 976×596 / 392KB）：抬头看你，播完回到打字循环
