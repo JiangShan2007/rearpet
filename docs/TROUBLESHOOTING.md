@@ -108,6 +108,63 @@ adb shell 'ps -A -o PID,ARGS | grep petd'   # 注意：ps -A 默认没有 ARGS�
 
 ---
 
+## 重启后没自动恢复（看门狗不动）
+
+看门狗是 PC 侧的 `daemon\autorecover.ps1`。它不动，先看 `daemon\autorecover.log`。
+
+### 症状：日志里只有 `started`，之后什么都没有
+
+两个已知原因，**都不会报错**：
+
+**1. `paused` 标记还在**
+
+```bash
+adb shell ls /storage/emulated/0/Android/data/com.rearpet.pet/files/paused
+```
+
+有输出就说明还在。看门狗看到它会**每一轮都跳过**，表现成「自动恢复没了」，
+但完全没有提示。手动清：
+
+```bash
+adb shell rm -f /storage/emulated/0/Android/data/com.rearpet.pet/files/paused
+```
+
+`install.ps1` 现在会复核这个删除，失败会打 WARNING。
+
+**2. 看门狗找不到 adb**
+
+日志里会有 `ERROR: adb not found`。它按这个顺序找：
+
+1. `$env:ADB`
+2. PATH 里的 `adb`
+3. `<repo>\tools\platform-tools\adb.exe`
+
+仓库里**不含 platform-tools**（太大，在 .gitignore 里），所以最稳的是设用户级环境变量：
+
+```powershell
+[Environment]::SetEnvironmentVariable("ADB", "E:\rearpet\tools\platform-tools\adb.exe", "User")
+```
+
+设完**必须重启看门狗** —— 环境变量对已启动的进程不生效。
+
+### 症状：日志停在 `no device attached, waiting`
+
+手机没连上（或者 USB 调试掉了）。这条只在断开时写一次，不会反复刷。
+重新插线、确认 `adb devices` 有设备，它会自己继续。
+
+### 症状：跑起来了，但用的是旧目录的脚本
+
+`%APPDATA%\...\Startup\rearpet-autorecover.vbs` 里是**绝对路径**。
+如果之前从 `E:\rearpet\daemon\` 注册过，它就一直跑那份旧脚本，repo 里的修复不生效。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File <仓库>\daemon\autostart.ps1 -Status
+```
+
+看 `target:` 是不是你期望的路径；不对就 `-Install` 重装一次（会覆盖旧 .vbs）。
+
+---
+
 ## 宠物"闪退"
 
 **先确认是不是真的崩溃。**
