@@ -1158,11 +1158,27 @@ window.onerror = function(msg, src, line, col){
      连回来会在下一次成功时自动恢复，不需要重启页面。 */
   var bridgeDown = false;
   var pollGap = 800;
+  var lastOkAt = Date.now();      // 最后一次成功往返的时间（心跳自愈用，定义在 poll 之前）
+  var polling = false;            // 防重入：native 每秒会来踢一脚，别并发打请求
 
   function poll(){
-    fetch(BRIDGE + '/status', {cache:'no-store'})
+    if (polling) return;
+    polling = true;
+    // 必须给 fetch 一个超时。踩过一次：请求挂住（既不 resolve 也不 reject）时，
+    // 整条轮询链就永远停在那儿 —— .finally 不会被执行，页面就永久冻在最后一帧，
+    // 之后无论服务端怎么改状态都不动，看起来像"背屏卡死在干活画面"。
+    var ctl = null;
+    try {
+      if (typeof AbortController !== 'undefined') {
+        ctl = new AbortController();
+        setTimeout(function(){ try { ctl.abort(); } catch(e){} }, 6000);
+      }
+    } catch(e){ ctl = null; }
+
+    fetch(BRIDGE + '/status', {cache:'no-store', signal: ctl ? ctl.signal : undefined})
       .then(function(r){ return r.json(); })
       .then(function(j){
+        lastOkAt = Date.now();              // 心跳：这一轮往返成功
         if(bridgeDown){ bridgeDown = false; pollGap = 800; }
         applyState(j.state || 'idle');
         if(j.pokeAt && j.pokeAt !== lastPoke){
@@ -1183,8 +1199,41 @@ window.onerror = function(msg, src, line, col){
           applyState('idle');      // 收不到状态了，别一直停在"干活中"
         }
       })
-      .finally(function(){ setTimeout(poll, pollGap); });
+      .finally(function(){ polling = false; setTimeout(poll, pollGap); });
   }
+
+  /* ---------- 心跳自愈 ----------
+     为什么需要这个：页面"冻在某一帧、之后无论服务端怎么改都不动"这种事
+     在真机上出现过一次。根因是 Chrome 的 intensive throttling —— 页面一段时间
+     没有交互后，它的 setTimeout 会被压到每分钟一次，而轮询一慢，页面在 Chrome
+     眼里就更"不活跃"，于是被压得更狠，成了死结。
+
+     光靠页面自己的计时器出不了这个坑，所以：
+       1) native 每秒 evaluateJavascript 踢一脚 window.__forcePoll()（见 MainActivity），
+          原生 Handler 不受 WebView 节流影响；
+       2) 页面自己也保留 setTimeout 链，作为 native 不在时的兜底；
+       3) 死马当活马医的最后一招：超过 15 秒没有一次成功往返就 reload。
+  ------------------------------------------------------------ */
+  window.__forcePoll = function(){
+    try {
+      poll();
+      return 'ok polling=' + polling + ' gap=' + pollGap
+           + ' lastOkAgo=' + Math.round((Date.now() - lastOkAt) / 1000) + 's';
+    } catch(e){ return 'err:' + (e && e.message); }
+  };
+
+  var reloadGuard = [];
+
+  setInterval(function(){
+    var now = Date.now();
+    if (now - lastOkAt < 15000) return;          // 心跳正常
+
+    reloadGuard = reloadGuard.filter(function(t){ return now - t < 60000; });
+    if (reloadGuard.length >= 3) return;         // 一分钟内已经刷过 3 次，先别刷了
+    reloadGuard.push(now);
+
+    try { location.reload(); } catch(e){}
+  }, 5000);
 
   applyState(qs.get('state') || 'idle');
   makeSparkles();

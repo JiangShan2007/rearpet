@@ -25,6 +25,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.webkit.ValueCallback;
 import android.widget.TextView;
 
 import java.io.File;
@@ -56,6 +57,11 @@ public class MainActivity extends Activity {
     private WebView web;
     private BroadcastReceiver rx;
     private final Handler ui = new Handler(Looper.getMainLooper());
+    /** 每秒踢一次页面轮询；null 表示没装。见 startPollNudge()。 */
+    private Runnable pollNudge;
+    private int nudgeCount;
+    /** 上次因为「页面僵死」而重载的时间，用来限流（毫秒） */
+    private long lastStaleReload = 0;
     /** 宠物画面是否已经显示出来（在主屏上就一直是 false） */
     private volatile boolean petShown = false;
     /** 本次加载是否已经成功（用来判断该不该超时回退） */
@@ -198,6 +204,71 @@ public class MainActivity extends Activity {
                 return true;
             }
         });
+
+        // Chrome 的 intensive throttling：页面一段时间没交互后，自己的 setTimeout
+        // 会被压到每分钟一次。副作用很阴 —— 宠物会"冻"在最后一个状态上，
+        // 之后服务端怎么改都不动（真机遇到过，排查了很久）。
+        // 原生 Handler 不受这个节流影响，所以每秒踢一脚页面的轮询入口。
+        startPollNudge();
+    }
+
+    /**
+     * 每秒驱动一次页面轮询。页面还没建好就跳过。
+     *
+     * 为什么必须由原生来推：页面自己的重试、超时、心跳统统建在 setTimeout 上，
+     * 而那正是被节流的东西 —— 一旦 fetch 挂住，连"取消它"的计时器都跑不起来，
+     * 页面会永久停在 polling=true，形同死机。原生 Handler 是唯一可靠的时钟。
+     */
+    private void startPollNudge() {
+        if (pollNudge != null) return;      // 只装一个，别重复叠加
+        pollNudge = new Runnable() {
+            @Override
+            public void run() {
+                nudgeCount++;
+                try {
+                    if (web != null) {
+                        web.evaluateJavascript(
+                            "window.__forcePoll ? window.__forcePoll() : 'no-hook'",
+                            new ValueCallback<String>() {
+                                @Override public void onReceiveValue(String v) {
+                                    if (nudgeCount % 5 == 1) {
+                                        Log.i(TAG, "nudge #" + nudgeCount + " -> " + v);
+                                    }
+                                    maybeReloadStale(v);
+                                }
+                            });
+                    }
+                } catch (Throwable ignored) { }
+                ui.postDelayed(this, 1000);
+            }
+        };
+        ui.postDelayed(pollNudge, 1500);
+    }
+
+    /**
+     * 页面僵死时由原生重载它。
+     *
+     * 判据：__forcePoll() 会回报"上次成功往返距今多少秒"（lastOkAgo）。超过 20 秒
+     * 就认定页面废了，直接 reload。重建的代价是宠物回到 idle（视频走缓存，很快），
+     * 但换来的是它不会永久冻住。一分钟最多救一次，避免来回抖。
+     */
+    private void maybeReloadStale(String v) {
+        if (v == null) return;
+        int i = v.indexOf("lastOkAgo=");
+        if (i < 0) return;
+        int j = v.indexOf('s', i);
+        if (j < 0) return;
+        try {
+            int sec = Integer.parseInt(v.substring(i + 10, j));
+            if (sec > 20) {
+                long now = System.currentTimeMillis();
+                if (now - lastStaleReload > 60000) {
+                    lastStaleReload = now;
+                    Log.w(TAG, "page stale " + sec + "s, reloading webview");
+                    try { web.reload(); } catch (Throwable ignored) { }
+                }
+            }
+        } catch (Exception ignored) { }
     }
 
     /** 显示宠物（只在背屏上调）。 */
