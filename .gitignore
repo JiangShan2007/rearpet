@@ -52,3 +52,6 @@ desktop.ini
 *.log
 *.tmp
 scratch/
+# watchdog runtime state: pid of the running instance + its bookkeeping
+*.lock
+autorecover.state
