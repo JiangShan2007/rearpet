@@ -1,0 +1,14 @@
+# rearpet 背屏宠物：状态推送
+#
+# 只插一行 Host 插件：订阅会话的 turn/start、turn/end 事件，把当前状态
+# POST 给本机的桥接服务（默认 http://127.0.0.1:8080/set?state=…）。
+# 桥接不在也没关系 —— 推送失败只记一条日志，不影响 DSH 自己。
+
+- insert:
+    - id: rearpet-dsh-bridge
+      name: 'rearpet-dsh-bridge'
+      config:
+        bridge: 'http://127.0.0.1:8080'
+        doneHoldMs: 6000
+        errorHoldMs: 20000
+        dryRun: false

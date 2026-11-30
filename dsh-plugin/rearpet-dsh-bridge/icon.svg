@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36" role="img" aria-label="Rear-screen pet">
+  <!-- 背屏（空心的，露出背景）+ 屏里坐着的小宠物 + 一颗亮起来的星星 -->
+  <rect x="5.75" y="9.75" width="24.5" height="16.5" rx="4.5" ry="4.5"
+        fill="none" stroke="#47536a" stroke-width="2"/>
+  <path d="M11.7 22.4 Q15 18.4 18.3 22.4 Z" fill="#47536a"/>
+  <circle cx="15" cy="16.9" r="2.9" fill="#47536a"/>
+  <path d="M23.4 12.4 L24.3 14.5 L26.4 15.4 L24.3 16.3 L23.4 18.4 L22.5 16.3 L20.4 15.4 L22.5 14.5 Z"
+        fill="#7aa2e3"/>
+</svg>

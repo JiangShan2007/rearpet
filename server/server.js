@@ -6,7 +6,8 @@ const path = require('path');
 const PORT = 8080;
 const ROOT = __dirname;
 
-// 当前状态（M3 会由 DSH 插件推送真实状态替换这里）
+// 当前状态。真实来源是 dsh-plugin/rearpet-dsh-bridge：那个 DSH 插件订阅会话的
+// turn/start、turn/end，把状态推到这里；/set 只是手动驱动/调试用的旁路。
 const now = {
   state: 'idle',        // idle | working | waiting | error | done | offline
   link: 'connected',    // connected | lost

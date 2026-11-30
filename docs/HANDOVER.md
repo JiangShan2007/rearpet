@@ -17,10 +17,11 @@ AI 的状态（干活 / 等待 / 完成 / 出错）变表情和动作。
 | 项 | 值 |
 |---|---|
 | 已发布版本 | **v0.5.4**（Latest），https://github.com/JiangShan2007/rearpet/releases/tag/v0.5.4 |
-| 代码基线 | `f9bb63c`（已 push）：轮询根治 + 回执化 nudge，**尚未发布** |
-| APK | `E:\rearpet-github\rearpet.apk`，约 5MB，用 `E:\rearpet\debug.keystore` 签名（含本次改动） |
+| 代码基线 | `f9bb63c` 之后又加了 V1.0 状态接入（未发版），**发版前必须先问本人** |
+| APK | `E:\rearpet-github\rearpet.apk`，约 5MB，用 `E:\rearpet\debug.keystore` 签名 |
 | 手机 | 交接时**没连**（`adb devices` 空，USB 调试要重新插线并在通知栏选「传输文件」） |
 | 桥接服务 | `node E:\rearpet-github\server\server.js` → 8080（交接时在跑，pid 会变） |
+| DSH 插件 | `dsh-plugin/rearpet-dsh-bridge`，已装进 desktop profile 并 active |
 | 看门狗 | 交接时**没在跑**，重启用 `daemon\autostart.ps1 -Install` 再 `wscript` 启动 |
 
 ## 已经做完的
@@ -83,19 +84,30 @@ adb logcat -s rearpet | Select-String "nudge|breaker|reloading"
 - 想验死锁自愈：`adb shell "am force-stop com.rearpet.pet"` 之后重新拉起，
   或在页面上跑 `/cmd?js=window.setTimeout=function(){}` 把计时器掐掉再看它活不活。
 
-### 2. V1.0 = 状态接入真实 DSH
+### 2. V1.0 = 状态接入真实 DSH —— **已接通，只差真机看一眼**
 
-现在宠物读的是桥接服务里的状态，得有人 `/set?state=xxx` 它才动。
-V1.0 的定义是：**能真实反映 DeepSeek Harness 在干什么**（干活/等待/完成/出错）。
+`server/server.js` 原来那行注释（"M3 会由 DSH 插件推送真实状态"）已经落地了：
 
-这条路用户明确说过**等状态能互联再发 V1.0**，所以别提前发。
+- 插件在 **`E:\rearpet-github\dsh-plugin\rearpet-dsh-bridge\`**（仓库里，单一来源）
+- 已装进 **desktop profile**（`include:rearpet-dsh-bridge`，active）。改这个插件后要
+  **停用再启用**一次（`plugin_manager set_plugin`）才会加载新代码；换路径要
+  `remove_bundle` + `install_bundle`
+- 它订阅 `session/event`（只读），映射：`turn/start→working`、
+  `turn/end completed→done(6s)→waiting`、`turn/end error→error`、其余→`waiting`
+- 已验证（本机、真事件）：子会话开始 → `working`，结束 → `done`，6 秒后 → `waiting`
+- 插件自己的状态机有冒烟测试：`node dsh-plugin\rearpet-dsh-bridge\test\smoke.mjs`（9 项）
 
-`server/server.js` 顶上有一行注释写着"M3 会由 DSH 插件推送真实状态替换这里" ——
-也就是说设计早就定了「DSH 侧往桥接推」，只是还没写。
+**还没验的**：背屏上真的看到它走进工位、敲键盘、抬头发光。这需要手机插着。
+
+知道但没做的（V1.0 之后可做）：
+
+- 权限询问那一步现在也归到 `waiting`，不区分「等你授权」
+- 插件只按轮次判断，不细分「在跑工具」vs「在等模型」
+- `driven by session.id` 的会话用完不清理（30 分钟 TTL 兜底）
 
 桥接接口（`server/server.js`）：
 - `GET /status` → `{state, link, pokeAt, cmd}`
-- `GET /set?state=working|waiting|done|error|idle`
+- `GET /set?state=working|waiting|done|error|idle`（现在是手动旁路，正常由插件推）
 - `GET /poke` → 让宠物反应一下
 - `GET /cmd?js=<代码>` → 在页面里执行任意 JS（调试用）
 
@@ -143,6 +155,13 @@ adb pull /sdcard/x.png x.png
 # 轮询自愈的回归测试（不需要手机，只要桥接在 8080）
 node tools\poll-test.mjs
 node tools\poll-test.mjs --url "file:///E:/rearpet-github/server/pet/index.html"
+
+# 五种状态各截一张图（不需要手机；无头 Chrome 按 976×596 渲染）
+node tools\state-shots.mjs
+node tools\state-shots.mjs --states working,error
+
+# DSH 插件的状态机冒烟测试
+node dsh-plugin\rearpet-dsh-bridge\test\smoke.mjs
 ```
 
 ## 设备 / 平台上的坑（都踩过，别重踩）

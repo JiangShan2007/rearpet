@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Rear-screen pet: state bridge",
+    "description": "Pushes the session's live turn state (working, waiting, done, error) to the local rearpet bridge so the Xiaomi rear-screen pet follows what DeepSeek Harness is actually doing.",
+    "detail": "docs/DETAIL.md"
+  }
+}

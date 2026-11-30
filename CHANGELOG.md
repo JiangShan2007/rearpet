@@ -4,6 +4,35 @@
 
 ## [Unreleased]
 
+### 新增：V1.0 的底座 —— 宠物终于看的是 DSH 真实状态
+
+以前宠物要靠人手动 `GET /set?state=xxx` 才会动，那是演示，不是产品。
+现在 `dsh-plugin/rearpet-dsh-bridge/` 里的 DSH 插件订阅会话日志里的既有事件，
+把真实状态推给桥接：
+
+| 会话里发生的 | 推出的状态 |
+|---|---|
+| `turn/start` | `working` |
+| `turn/end` + `reason.kind=completed` | `done`（约 6 秒后自己回落 `waiting`） |
+| `turn/end` + `reason.kind=error` | `error` |
+| `turn/end` 其他原因（aborted / interrupted / blocked / forked / max-tokens） | `waiting` |
+| 没有会话 | `idle` |
+
+- **只读会话事件**（`session/event`），不 append 任何东西，不动对话内容
+- 多会话（含子代理）一起算：任何一个在干活就是 `working`
+- 桥接不在只记一条日志，绝不影响 DSH 本身
+- 卸载/禁用时定时器和监听随 ctx 一起摘掉
+
+真机日志里验过状态真的在跳：子会话开始干活 `working`，4~7 秒后 `done`，
+再过 6 秒 `waiting`。
+
+### 新增：两个不需要手机就能跑的验证脚本
+
+- `tools/poll-test.mjs`：轮询自愈回归（详见下面那条）
+- `tools/state-shots.mjs`：按背屏物理分辨率（976×596）在无头 Chrome 里把
+  `idle / working / waiting / done / error` 五种状态各截一张图，
+  改完页面直接看有没有画歪，不用插线
+
 ### 修复：「背屏永久冻在最后一帧」（根治，有自动化测试）
 
 现象：宠物停在最后一个状态，之后服务端怎么改都不动，而且是**永久**的。

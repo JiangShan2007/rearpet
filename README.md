@@ -141,6 +141,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File daemon\autostart.ps1 -Remove
 5. `sendevent` 写不进去（无权限），所以只能「读手势 → 执行命令」，不能模拟点击
 6. 动画是**精灵图 + WebP**：31 帧待机循环、24 帧走路、21 帧转身，全部塞进 3.6MB 的 APK
 
+### 状态从哪来（V1.0）
+
+宠物不是靠手点才动。`dsh-plugin/` 里有个 DeepSeek Harness 插件，它订阅会话日志里的
+`turn/start`、`turn/end`（只读，不改任何东西），把当前状态推给电脑上的桥接服务：
+
+| DSH 在做什么 | 背屏上的宠物 |
+|---|---|
+| 一轮刚开始 | 走过去、坐下、敲键盘（`working`） |
+| 这一轮完成 | 抬头、发光、冒个勾（`done`，6 秒） |
+| 出错了（模型或工具报错） | 警觉状态（`error`） |
+| 等你输入 / 空闲 | 待命（`waiting`） |
+| 没有会话 | 自己遛达、眨眼、被你戳会反应（`idle`） |
+
+多个会话同时开时取「最紧」的：任何一个在干活就是 `working`。装法见
+[`dsh-plugin/rearpet-dsh-bridge/README.md`](dsh-plugin/rearpet-dsh-bridge/README.md)。
+
 ---
 
 ## 兼容性
@@ -190,7 +206,9 @@ rearpet/
 ├── server/              # 电脑端：网页 + 调试桥
 │   ├── server.js
 │   └── pet/             # index.html + 精灵图
-├── tools/               # 构建辅助
+├── dsh-plugin/          # DeepSeek Harness 插件：把真实状态推给桥接
+│   └── rearpet-dsh-bridge/
+├── tools/               # 构建辅助 + 无头浏览器回归/截图脚本
 ├── docs/                # 原理 / 排障 / 素材制作 / 安全影响
 └── build.ps1            # 从源码构建 APK
 ```

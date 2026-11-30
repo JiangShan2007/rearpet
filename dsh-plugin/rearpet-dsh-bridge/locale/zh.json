@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "背屏宠物：状态推送",
+    "description": "把会话实时的轮次状态（干活 / 等待 / 完成 / 出错）推给本机的 rearpet 桥接服务，让小米背屏上的宠物跟着 DeepSeek Harness 真正在做的事走。",
+    "detail": "docs/DETAIL.md"
+  }
+}
