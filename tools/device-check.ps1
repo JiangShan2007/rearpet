@@ -111,7 +111,7 @@ Write-Host "[3/4] screenshot each state on the real rear screen"
 function Set-State([string]$s) {
     try { Invoke-WebRequest ("http://127.0.0.1:8080/set?state=" + $s) -UseBasicParsing -TimeoutSec 3 | Out-Null } catch {}
 }
-foreach ($st in @("working", "waiting", "done", "error")) {
+foreach ($st in @("working", "waiting", "asking", "done", "error")) {
     Set-State $st
     Start-Sleep -Milliseconds 2800
     $f = Join-Path $tmp ("dev-state-" + $st + ".png")

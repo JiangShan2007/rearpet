@@ -6,13 +6,17 @@
  *
  * 状态从会话日志来（session/event 是权威、可回放的既有事件），不自己造事件类型：
  *
+ *   approval/asked                 → asking（DSH 卡住等你点授权，她不能假装还在干活）
+ *   approval/decided               → 回到 working（那一轮还没结束）
+ *   tool/call(ask-user 类)         → asking（等你回答问题）
+ *   tool/result(对应 callId)       → 回到 working
  *   turn/start                     → working（正在干活）
  *   turn/end reason.kind=completed → done（完成，闪一下）→ 之后回落 waiting
  *   turn/end reason.kind=error     → error
  *   turn/end 其余（aborted / interrupted / blocked / forked / max-tokens）
  *                                  → waiting
  *
- * 多个会话同时存在时取「最紧」的那个：有任何一个在干活就是 working。
+ * 多个会话同时存在时取「最紧」的那个：有人在等你 > 有人在干活 > 出过错 > 刚完成 > 待命。
  *
  * 设计约束（来自 DSH 插件规范）：
  *   - 只读 session/event，不往会话里 append 任何东西；
@@ -38,12 +42,18 @@ const DEFAULTS = {
   resyncMs: 60 * 1000,
   /** 关掉推送（只观察不发送，排障用） */
   dryRun: false,
+  /** 排障：把每个 tool/call 的工具名回显到桥接的 /err（正常开着也无害，一次一行） */
+  debugToolNames: false,
 };
 
 export function apply(ctx, config) {
   const cfg = { ...DEFAULTS, ...(config || {}) };
-  /** sessionId -> { state, at } */
+  /** sessionId -> { state, at, since } */
   const sessions = new Map();
+  /** sessionId -> 还没答复的授权 id 集合（approval/asked 计数） */
+  const approvals = new Map();
+  /** sessionId -> 正在等人回答的 callId 集合 */
+  const asks = new Map();
 
   let lastPushed = null;      // 上一次成功推给的 state
   let pendingTimer = null;    // 去抖计时器
@@ -63,29 +73,91 @@ export function apply(ctx, config) {
     if (!event || typeof event.type !== 'string') return;
     const id = (session && session.id) || 'unknown';
     const now = Date.now();
+    // 真实的事件形状是 { type, seq, time, data: {...} }（DSH 0.2.x 实测）。
+    // 字段都在 data 里，别读顶层；同时兼容把载荷摊平在顶层的旧/新形状。
+    const d = (event.data && typeof event.data === 'object') ? event.data : event;
 
-    if (event.type === 'turn/start') {
-      setSession(id, 'working', now);
-      return;
-    }
-    if (event.type === 'turn/end') {
-      const kind = turnEndKind(event);
-      if (kind === 'error') setSession(id, 'error', now);
-      else if (kind === 'completed' || kind === 'max-tokens') setSession(id, 'done', now);
-      else setSession(id, 'waiting', now);
-      return;
+    switch (event.type) {
+      // ---- 等你点授权：这一轮没结束，但她不该再"敲键盘" ----
+      case 'approval/asked': {
+        const set = approvals.get(id) || new Set();
+        set.add(d.id);
+        approvals.set(id, set);
+        setSession(id, 'asking', now);
+        return;
+      }
+      case 'approval/decided': {
+        const set = approvals.get(id);
+        if (set) set.delete(d.id);
+        if (!set || set.size === 0) backToWork(id, now);
+        return;
+      }
+
+      // ---- 等你回答问题（ask_user_question 这类工具）----
+      case 'tool/call': {
+        if (cfg.debugToolNames) {
+          // 排障用：把事件形状回显到桥接的 /err，电脑上 /status 的 lastErr 就能读到
+          let raw = '';
+          try { raw = JSON.stringify(event).slice(0, 240); } catch {}
+          post('/err?m=' + encodeURIComponent('toolcall ' + raw)).catch(() => {});
+        }
+        if (isAskTool(d.name)) {
+          const set = asks.get(id) || new Set();
+          set.add(d.callId);
+          asks.set(id, set);
+          setSession(id, 'asking', now);
+        }
+        return;
+      }
+      case 'tool/result': {
+        const set = asks.get(id);
+        const callId = (d.message && d.message.callId) || d.callId;
+        if (set && callId && set.delete(callId)) {
+          if (set.size === 0) backToWork(id, now);
+        } else if (set && set.size > 0 && !callId) {
+          set.clear();
+          backToWork(id, now);
+        }
+        return;
+      }
+
+      case 'turn/start':
+        setSession(id, 'working', now);
+        return;
+
+      case 'turn/end': {
+        // 一轮结束，之前挂着的"等你回答"自然作废
+        approvals.delete(id);
+        asks.delete(id);
+        const kind = turnEndKind(d);
+        if (kind === 'error') setSession(id, 'error', now);
+        else if (kind === 'completed' || kind === 'max-tokens') setSession(id, 'done', now);
+        else setSession(id, 'waiting', now);
+        return;
+      }
     }
     // 其他事件只用来刷新会话活跃时间，顺便把已经过期的状态收干净
     const cur = sessions.get(id);
     if (cur) cur.at = now;
   }
 
+  /** 等你答复的那件事解决了：整体状态回到 working（那一轮还没结束）。 */
+  function backToWork(id, now) {
+    const pend = (approvals.get(id)?.size || 0) + (asks.get(id)?.size || 0);
+    if (pend === 0) setSession(id, 'working', now);
+  }
+
+  /** ask_user_question 这类"问人"的工具名。 */
+  function isAskTool(name) {
+    return typeof name === 'string' && /ask.?user|user.?question|ask.?question/i.test(name);
+  }
+
   /**
-   * turn/end 的 reason 是 TurnEndReason 联合类型（{kind:'completed'} 等）。
-   * 事件形状在不同版本里可能把 reason 放在顶层或 data 里，这里两种都认。
+   * turn/end 的 reason 是 TurnEndReason 联合类型（{kind:'completed'} 等），
+   * 位置在 event.data.reason（实测）；摊平在顶层的形状也认。
    */
-  function turnEndKind(event) {
-    const reason = event.reason || (event.data && event.data.reason) || null;
+  function turnEndKind(d) {
+    const reason = d.reason || null;
     if (!reason) return 'completed';           // 老形状没有 reason，按完成算
     if (typeof reason === 'string') return reason;
     return reason.kind || 'completed';
@@ -104,22 +176,30 @@ export function apply(ctx, config) {
     }
   }
 
-  /** 到点再推一次（用来让 done / error 自己过期）。 */
+  /** 到点再推一次（用来让 done / error 自己过期）。定时器要能被卸载清掉。 */
+  const lateTimers = new Set();
   function schedulePushAfter(ms) {
-    const t = setTimeout(() => { push(false).catch(() => {}); }, Math.max(50, ms) + 50);
+    const t = setTimeout(() => {
+      lateTimers.delete(t);
+      push(false).catch(() => {});
+    }, Math.max(50, ms) + 50);
     t.unref?.();
+    lateTimers.add(t);
   }
 
   /** 当前应该显示给宠物的状态。 */
   function aggregate(now) {
-    let working = false, error = false, done = false, waiting = false;
+    let asking = false, working = false, error = false, done = false, waiting = false;
     for (const [id, s] of sessions) {
       if (now - s.at > cfg.sessionTtlMs) { sessions.delete(id); continue; }
-      if (s.state === 'working') working = true;
+      if (s.state === 'asking') asking = true;
+      else if (s.state === 'working') working = true;
       else if (s.state === 'error') { if (now - s.since < cfg.errorHoldMs) error = true; }
       else if (s.state === 'done') { if (now - s.since < cfg.doneHoldMs) done = true; else waiting = true; }
       else if (s.state === 'waiting' || s.state === 'idle') waiting = true;
     }
+    // 有人在等你 > 有人在干活 > 出错了 > 刚完成 > 待命
+    if (asking) return 'asking';
     if (working) return 'working';
     if (error) return 'error';
     if (done) return 'done';
@@ -187,6 +267,8 @@ export function apply(ctx, config) {
     return () => {
       clearInterval(resync);
       if (pendingTimer) { clearTimeout(pendingTimer); pendingTimer = null; }
+      for (const t of lateTimers) clearTimeout(t);
+      lateTimers.clear();
     };
   });
 

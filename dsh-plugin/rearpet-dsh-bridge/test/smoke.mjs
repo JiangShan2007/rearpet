@@ -50,7 +50,12 @@ apply(ctx, {
   sessionTtlMs: 600000,
 });
 
-const emit = (type, extra = {}, sid = 's1') => { for (const h of handlers) h({ id: sid }, { type, ...extra }); };
+// 真实形状：{ type, seq, time, data: {...} }（DSH 0.2.x 实测）
+const emit = (type, payload = {}, sid = 's1') => {
+  for (const h of handlers) h({ id: sid }, { type, seq: 1, time: Date.now(), data: payload });
+};
+// 兼容形状：载荷直接摊在顶层
+const emitFlat = (type, payload = {}, sid = 's1') => { for (const h of handlers) h({ id: sid }, { type, ...payload }); };
 
 const failures = [];
 function check(name, ok, detail) {
@@ -106,12 +111,63 @@ emit('turn/end', {}, 's3');
 await sleep(150);
 check('turn/end 没有 reason 也当完成', last() === 'done', `pushed=${pushed.join(',')}`);
 
-// 6) 不认识的类型不该炸
+// 6) 等你授权 / 等你回答 —— 这一轮没结束，但不能继续假装在干活
+disposeAll();
+apply(ctx, {
+  bridge: `http://127.0.0.1:${PORT}`,
+  debounceMs: 20,
+  resyncMs: 600000,
+  doneHoldMs: 400,
+  errorHoldMs: 400,
+  sessionTtlMs: 600000,
+});
+pushed.length = 0;
+emit('turn/start', {}, 's4');
+await sleep(120);
+check('turn/start -> working', last() === 'working', `pushed=${pushed.join(',')}`);
+
+emit('approval/asked', { id: 'ap1', toolName: 'pwsh' }, 's4');
+await sleep(120);
+check('approval/asked -> asking（别装还在干活）', last() === 'asking', `pushed=${pushed.join(',')}`);
+
+emit('approval/decided', { id: 'ap1', outcome: 'allow' }, 's4');
+await sleep(120);
+check('approval/decided -> 回到 working', last() === 'working', `pushed=${pushed.join(',')}`);
+
+emit('tool/call', { callId: 'c1', name: 'ask_user_question' }, 's4');
+await sleep(120);
+check('ask_user_question 在等回答 -> asking', last() === 'asking', `pushed=${pushed.join(',')}`);
+
+emit('tool/result', { message: { callId: 'c1' } }, 's4');
+await sleep(120);
+check('回答完 -> 回到 working', last() === 'working', `pushed=${pushed.join(',')}`);
+
+// 两个授权同时挂着，答复一个还不能回到 working
+emit('approval/asked', { id: 'a1' }, 's4');
+emit('approval/asked', { id: 'a2' }, 's4');
+await sleep(120);
+emit('approval/decided', { id: 'a1' }, 's4');
+await sleep(150);
+check('还有另一个授权没答完，仍是 asking', last() === 'asking', `pushed=${pushed.join(',')}`);
+emit('approval/decided', { id: 'a2' }, 's4');
+await sleep(150);
+check('都答完了才回 working', last() === 'working', `pushed=${pushed.join(',')}`);
+
+// 有人在等 > 有人在干活
+emit('turn/start', {}, 's5');
+emit('approval/asked', { id: 'x1' }, 's4');
+await sleep(150);
+check('多会话：有人等着时 asking 压过 working', last() === 'asking', `pushed=${pushed.join(',')}`);
+emit('turn/end', { reason: { kind: 'completed' } }, 's4');
+await sleep(150);
+check('那一轮结束了，asking 作废', last() === 'working', `pushed=${pushed.join(',')}`);
+
+// 7) 不认识的类型不该炸
 let threw = false;
 try { emit('some/unknown-event', { x: 1 }, 's1'); } catch { threw = true; }
 check('未知事件类型不抛异常', !threw);
 
-// 7) 卸载后不再推
+// 8) 卸载后不再推
 disposeAll();
 pushed.length = 0;
 emit('turn/start', {}, 's9');

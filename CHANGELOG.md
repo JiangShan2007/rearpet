@@ -4,6 +4,33 @@
 
 ## [Unreleased]
 
+### 新增：`asking` —— 「她卡在等你」和「她在干活」必须分开
+
+以前 DSH 卡在等你点授权、或者 `ask_user_question` 在等你回答时，状态还是 `working`，
+宠物就一直在敲键盘 —— 等于骗你说"还在忙"。现在插件把这几种情况识别成 `asking`：
+
+- 订阅 `approval/asked` / `approval/decided`（等你授权）
+- 订阅 `tool/call` / `tool/result` 里 `ask_user_question` 这类"问人"的工具（等你回答）
+- 多个授权同时挂着时，只答完一个不算完
+
+背屏上的表现：**琥珀色光 + `？`，跳得比 waiting 慢**，一眼能和在干活的敲键盘区分开。
+她还会从工位走回来站到你面前 —— 因为 DSH 真停了。
+
+完整映射（DSH 事件 → 桥接 state → 她演什么 → 戳她的反应）写进了 README 的表。
+
+真机端到端验过：我这边一发问题，桥接连续报 `state=asking`，背屏立刻变琥珀色 `？`；
+用户答完，下一秒回 `working` 走回工位。
+
+### 修复：插件读事件字段读错了层级（顺带这一个真 bug）
+
+DSH 的 `SessionEvent` 实际是 `{ type, seq, time, data: {...} }` —— 载荷在 `data` 里。
+之前读 `event.name` / `event.callId` / `event.reason` 全是 `undefined`，只有 `turn/end`
+因为有个"没读到时按完成算"的兜底才看起来正常。现在统一读 `event.data`（旧的摊平形状也兼容），
+冒烟测试也改成按真实形状喂事件，免得再回归。
+
+另外修掉一个卸载泄漏：`done` / `error` 的延后推送定时器没被 `ctx.effect` 收走，
+插件卸载后还会再推一次。
+
 ### 新增：V1.0 的底座 —— 宠物终于看的是 DSH 真实状态
 
 以前宠物要靠人手动 `GET /set?state=xxx` 才会动，那是演示，不是产品。

@@ -12,3 +12,4 @@
         doneHoldMs: 6000
         errorHoldMs: 20000
         dryRun: false
+        debugToolNames: false

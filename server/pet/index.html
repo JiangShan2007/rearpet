@@ -281,6 +281,19 @@
     46%{transform:scale(.6);opacity:.2;}
   }
 
+  /* asking：DSH 卡住等你授权 / 等你回答。
+     不能和 working 共用敲键盘 —— 那等于骗人："还在干活呢"，其实她在等你。
+     和 waiting 的区别：waiting 是"空闲等你输入"（白气泡 + 感叹号，跳得快）；
+     asking 是"卡在这儿了"（琥珀色光 + 问号，跳得慢，一眼就觉得在问你）。 */
+  .state-asking #squash{animation:jump 1.3s cubic-bezier(.3,1.5,.45,1) infinite;}
+  .state-asking #pet img{
+    filter:drop-shadow(0 0 10px rgba(255,170,60,.9)) drop-shadow(0 0 24px rgba(255,130,30,.42));
+  }
+  .state-asking #shadow{animation:shadowJump 1.3s cubic-bezier(.3,1.5,.45,1) infinite;}
+  .state-asking .view.head{animation:headHop 1.3s cubic-bezier(.3,1.5,.45,1) infinite;}
+  .state-asking #bubble{border-color:rgba(255,172,64,.8);box-shadow:0 0 12px rgba(255,150,40,.4);}
+  .state-asking #bubble.jump{animation:bubbleJump 1.05s ease-in-out infinite;}
+
   /* error：发抖 + 去色 + × */
   .state-error #squash{animation:shake .46s ease-in-out infinite;}
   @keyframes shake{
@@ -629,6 +642,7 @@ window.onerror = function(msg, src, line, col){
     working: ['忙着呢','等下嘛','本鲸在想事情…','（瞄了一眼）别催','快了快了','再想想…'],
     waiting: ['呜…你可算来了','快看快看','本鲸等好久啦','就等你点个头','这里这里！'],
     error:   ['呜…搞砸了','不是本鲸的错…吧','白饭…再加点白饭','别看我','呜……'],
+    asking:  ['这里要你点个头','等你决定','授权一下嘛','点我一下就好','卡在这儿了…'],
     done:    ['搞定啦！','快夸我','本鲸要去吃饭了','嘿嘿嘿','怎么样怎么样'],
     annoyed: ['别戳了！','再戳本鲸要生气了','本鲸的胸鳍不是按钮啊','哼（转过身）', USER + '你够了']
   };
@@ -669,6 +683,7 @@ window.onerror = function(msg, src, line, col){
   }
 
   function statusFor(s){
+    if(s === 'asking')  return '？';
     if(s === 'waiting') return '！';
     if(s === 'error')   return '×';
     if(s === 'done')    return '✓';
@@ -687,7 +702,7 @@ window.onerror = function(msg, src, line, col){
     }
   }
 
-  var STATE_CLASSES = ['state-idle','state-working','state-waiting','state-error',
+  var STATE_CLASSES = ['state-idle','state-working','state-waiting','state-asking','state-error',
                        'state-done','state-offline','state-lost'];
   function setStateClass(s){
     for (var i = 0; i < STATE_CLASSES.length; i++) wrap.classList.remove(STATE_CLASSES[i]);
@@ -866,7 +881,7 @@ window.onerror = function(msg, src, line, col){
     if (s !== 'idle' && typeof stopWalk === 'function' && !drag) stopWalk();
     sparkles.classList.toggle('on', s === 'done');
     if(s === 'done') makeSparkles();
-    setStatus(statusFor(s), s === 'waiting' || s === 'error');
+    setStatus(statusFor(s), s === 'waiting' || s === 'asking' || s === 'error');
     if(s !== 'working') setView(frontView());
     if (s === 'working') workStart(); else workStop();
   }
@@ -906,6 +921,7 @@ window.onerror = function(msg, src, line, col){
   function reactionFor(){
     if(cur === 'working') return 'glance';
     if(cur === 'waiting') return 'soothe';
+    if(cur === 'asking')  return 'soothe';
     if(cur === 'error')   return 'hurt';
     if(cur === 'done')    return 'nuzzle';
     return pickRx();

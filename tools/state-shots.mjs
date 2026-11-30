@@ -26,7 +26,7 @@ function arg(name, dflt) {
 }
 const PAGE_URL = arg('url', 'http://127.0.0.1:8080/pet/index.html');
 const OUT = arg('out', 'E:\\rearpet\\.tmp\\shots');
-const STATES = (arg('states', 'idle,working,waiting,done,error')).split(',').map((s) => s.trim()).filter(Boolean);
+const STATES = (arg('states', 'idle,working,waiting,asking,done,error')).split(',').map((s) => s.trim()).filter(Boolean);
 const BRIDGE = 'http://127.0.0.1:8080';
 
 const W = 976;   // 背屏物理分辨率

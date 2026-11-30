@@ -87,11 +87,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\device-check.ps1 -Seco
 - 已装进 **desktop profile**（`include:rearpet-dsh-bridge`，active）。改这个插件后要
   **停用再启用**一次（`plugin_manager set_plugin`）才会加载新代码；换路径要
   `remove_bundle` + `install_bundle`
-- 它订阅 `session/event`（只读），映射：`turn/start→working`、
-  `turn/end completed→done(6s)→waiting`、`turn/end error→error`、其余→`waiting`
-- 已验证（本机、真事件）：子会话开始 → `working`，结束 → `done`，6 秒后 → `waiting`
-- 真机已验证：DSH 在干活时背屏上她真的坐在工位敲键盘（`E:\rearpet\.tmp\device-shots\dev-awake.png`）
-- 插件自己的状态机有冒烟测试：`node dsh-plugin\rearpet-dsh-bridge\test\smoke.mjs`（9 项）
+- 它订阅 `session/event`（只读）。**事件形状是 `{type, seq, time, data:{...}}`，载荷在 `data` 里**
+  —— 踩过：读顶层字段全是 `undefined`，只有 `turn/end` 靠兜底看着正常
+- 映射（完整表在 README「状态从哪来」）：`turn/start→working`、
+  `approval/asked` 或 `ask_user_question` 在等回答 `→asking`、
+  `turn/end completed→done(6s)→waiting`、`turn/end error→error`、其余→`waiting`；
+  优先级 `asking > working > error > done > waiting > idle`
+- 已验证（本机、真事件）：子会话开始 → `working`，结束 → `done`，6 秒后 → `waiting`；
+  我发一条 `ask_user_question` → 桥接连续报 `asking`、背屏变琥珀色 `？`，答完立刻回 `working`
+- 插件自己的状态机有冒烟测试：`node dsh-plugin\rearpet-dsh-bridge\test\smoke.mjs`（16 项，
+  按真实 `{type,data}` 形状喂事件）
+- 已知但没做：`approval/asked` 只在"等授权"时出现，钩子类的其它决策点不细分
 
 **还没验的**：整轮结束后的 done→waiting 在背屏上的观感（电脑这边看得到状态跳，手机上没盯着看那 6 秒）。
 
