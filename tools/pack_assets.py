@@ -25,9 +25,11 @@ FILES = [
     "img/walk_sheet24.webp",
     "img/turn_sheet.webp",
     "img/idle_sheet.webp",
-    # 干活场景的两段真视频：intro（她走进工位坐下）只播一次，loop（敲键盘）循环
+    # 干活场景的三段真视频：intro（她走进工位坐下）只播一次，
+    # loop（敲键盘）循环，poke（被戳抬头看你）插播
     "vid/work_intro.mp4",
     "vid/work_loop.mp4",
+    "vid/work_poke.mp4",
 ]
 
 

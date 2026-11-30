@@ -68,9 +68,9 @@
      cx=225.9 / feet=164.6 —— 差 dx=53.1 / dy=3.4。
      走位那一步用 inline transform 做（见 workStart），因为漫游/拖拽也是
      inline，CSS 类的 transform 会被它们盖掉。 */
-  #vWorkIntro,#vWorkLoop{position:absolute;left:0;top:0;width:100%;height:100%;
+  #vWorkIntro,#vWorkLoop,#vWorkPoke{position:absolute;left:0;top:0;width:100%;height:100%;
     z-index:2;object-fit:cover;opacity:0;pointer-events:none;transition:opacity .2s linear;}
-  #vWorkIntro.on,#vWorkLoop.on{opacity:1;}
+  #vWorkIntro.on,#vWorkLoop.on,#vWorkPoke.on{opacity:1;}
   #petwrap.inwork{opacity:0;transition:opacity .2s linear;}
 
   #shadow{position:absolute;left:-41px;bottom:-4px;width:82px;height:15px;
@@ -415,6 +415,8 @@
        3.0s 处衔接，且 loop 的首尾帧差在压缩噪声级别，接缝看不出来。 -->
   <video id="vWorkIntro" src="vid/work_intro.mp4" muted playsinline preload="auto"></video>
   <video id="vWorkLoop"  src="vid/work_loop.mp4"  muted playsinline preload="auto" loop></video>
+  <!-- 干活时戳一下的反应：她抬头看你。独立一段，播完回到打字循环。 -->
+  <video id="vWorkPoke"  src="vid/work_poke.mp4"  muted playsinline preload="auto"></video>
 
   <div id="petwrap" class="state-idle">
     <div id="shadow"></div>
@@ -713,6 +715,8 @@ window.onerror = function(msg, src, line, col){
     if (workOn || !wIntro) return;
     workOn = true;
     clearTimeout(workT); clearTimeout(workT2); clearTimeout(workT3);
+    pokeBusy = false;                       // 上一次残留的戳反应别带进来
+    if (wPoke) { wPoke.classList.remove('on'); try { wPoke.pause(); } catch(e){} }
 
     // 1) 真的走过去：切走路帧 + 线性平移。
     //    速度沿用漫游的手感（1px/24ms），53.1px 约 1.27s ——
@@ -741,6 +745,10 @@ window.onerror = function(msg, src, line, col){
     if (!workOn) return;
     workOn = false;
     clearTimeout(workT); clearTimeout(workT2); clearTimeout(workT3);
+
+    // 正在放"戳反应"就一起收掉，否则它会挂在最上面挡住整个场景
+    pokeBusy = false;
+    if (wPoke) { wPoke.classList.remove('on'); try { wPoke.pause(); } catch(e){} }
 
     // 1) 场景淡出（.2s）
     if (wIntro) { wIntro.classList.remove('on'); try { wIntro.pause(); } catch(e){} }
@@ -780,6 +788,41 @@ window.onerror = function(msg, src, line, col){
       playWork(wLoop);                      // loop 元素带 loop 属性，自己循环
     });
   }
+
+  /* ---------- 干活时戳一下：她抬头看你 ----------
+     单独一段视频，不从零开始播打字（那样会在戳的瞬间看到构图变化）。
+     先从当前循环里退出来，插播"抬头"，播完回到原来的循环位置。
+
+     注意：这段素材的景别比平时近（桌子更大、她更近），**这是刻意的**。
+     戳一下 = 镜头推近看她抬头，2.5 秒后拉回远景 —— 剪辑里很常见的语言。
+     横向位置已经裁剪对齐到 79.8%（平时 80.7%），所以"跳"只在景别，不在位置。
+     别为了让桌子一样大去改它；真要改只能重新生成同机位的素材。 */
+  var wPoke = document.getElementById('vWorkPoke');
+  var pokeBusy = false, loopResumeAt = 0;
+
+  function workPoke(){
+    if (pokeBusy || !workOn || !wPoke) return;
+    pokeBusy = true;
+    // 记住循环进度，回来时接着放，别从头开始
+    loopResumeAt = (wLoop && !wLoop.paused) ? wLoop.currentTime : 0;
+    if (wIntro) { wIntro.classList.remove('on'); try { wIntro.pause(); } catch(e){} }
+    if (wLoop)  { wLoop.classList.remove('on');  try { wLoop.pause();  } catch(e){} }
+    playWork(wPoke);
+  }
+
+  function workPokeEnd(){
+    if (!pokeBusy) return;
+    pokeBusy = false;
+    if (wPoke) { wPoke.classList.remove('on'); try { wPoke.pause(); } catch(e){} }
+    if (!workOn || !wLoop) return;
+    wLoop.hidden = false;
+    wLoop.classList.add('on');
+    try { wLoop.currentTime = loopResumeAt; } catch(e){}
+    var p = wLoop.play();
+    if (p && p.catch) p.catch(function(){});
+  }
+
+  if (wPoke) wPoke.addEventListener('ended', workPokeEnd);
 
   function applyState(s){
     if(s === cur) return;
@@ -861,9 +904,15 @@ window.onerror = function(msg, src, line, col){
       viewTimer = setTimeout(function(){ turnTo('front'); }, 1500);
       say(pick(LINES.annoyed));
     } else {
-      var kind = reactionFor();
-      if(kind === 'glance') glance();
-      else react(kind);
+      // 干活时戳她：播真视频（抬头看你），不再切侧面立绘。
+      // 立绘那套 glance 是给"不能拍视频"的状态兜底的。
+      if (cur === 'working' && workOn && wPoke) {
+        workPoke();
+      } else {
+        var kind = reactionFor();
+        if(kind === 'glance') glance();
+        else react(kind);
+      }
       say(pick(LINES[cur] || LINES.idle));
     }
 

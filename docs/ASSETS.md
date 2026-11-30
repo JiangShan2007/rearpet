@@ -12,6 +12,7 @@
 | `turn_sheet.webp` | 21 | 8400×340 | 原地转身 |
 | `vid/work_intro.mp4` | 72 | 976×596 | 干活进场：走到工位、转身坐下（只播一次） |
 | `vid/work_loop.mp4` | 82 | 976×596 | 干活循环：坐姿敲键盘（`loop`） |
+| `vid/work_poke.mp4` | 59 | 976×596 | 干活时被戳：抬头看你（插播，播完回循环） |
 
 这些图的版权情况见 [../LICENSE-ASSETS](../LICENSE-ASSETS)。**它们不是 MIT**。
 
