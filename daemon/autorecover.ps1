@@ -46,6 +46,38 @@ function Resolve-Adb {
     return $null
 }
 
+# --- bridge (server.js) supervision -----------------------------------------
+# Nothing used to supervise the PC side: after a reboot, or if node crashed, the
+# pet just showed "offline" and looked stuck while everything else was fine.
+# Keep it simple and idempotent: probe the port, start it if it is not listening.
+$bridgeScript = Join-Path $root "server\server.js"
+$bridgeLog    = Join-Path $PSScriptRoot "bridge.log"
+
+function Test-BridgeUp {
+    try {
+        $c = Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction Stop
+        return [bool]$c
+    } catch {
+        return $false
+    }
+}
+
+function Start-Bridge {
+    if (-not (Test-Path $bridgeScript)) { Log "bridge script missing: $bridgeScript"; return $false }
+    $node = (Get-Command node -ErrorAction SilentlyContinue).Source
+    if (-not $node) { Log "node not on PATH, cannot start bridge"; return $false }
+    try {
+        Start-Process -FilePath $node -ArgumentList "server.js" `
+            -WorkingDirectory (Join-Path $root "server") -WindowStyle Hidden | Out-Null
+        Start-Sleep -Seconds 2
+        if (Test-BridgeUp) { Log "bridge started (node $node)"; return $true }
+        Log "bridge start attempted but port 8080 still closed"
+    } catch {
+        Log "bridge start failed: $($_.Exception.Message)"
+    }
+    return $false
+}
+
 # single instance guard
 $lock = Join-Path $PSScriptRoot "autorecover.lock"
 if (Test-Path $lock) {
@@ -77,6 +109,11 @@ $ticks = 0
 try {
     while ($true) {
         try {
+            # 0. bridge first: without it the phone page is dead no matter what
+            # the phone side looks like, and "pet looks stuck" is exactly how it
+            # shows up to the user.
+            if (-not (Test-BridgeUp)) { Start-Bridge | Out-Null }
+
             # 1. is a device attached?
             $dev = (& $adb @adbArgv devices 2>$null) | Select-String -Pattern '\sdevice$'
             if (-not $dev) {

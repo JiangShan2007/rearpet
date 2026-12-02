@@ -1356,7 +1356,9 @@ window.onerror = function(msg, src, line, col){
   var pollStartedAt = 0;          // 本轮请求是什么时候发出去的
   var pollCtl = null;             // 取消句柄（XHR 的 abort）
   var stuckBreaks = 0;            // 被 __forcePoll 强行解开的次数，>0 说明这页面死过
-  var STUCK_MS = 8000;            // 一轮请求超过这么久还没回来，就认定它挂了
+  var STUCK_MS = 8000;
+  var polls = 0;
+  var pollTimer = 0;          // 单一定时器句柄：避免 native 踢脚造成多条轮询链              // 页面自己发起过多少轮 /status（排障：和服务端 hits 对比）            // 一轮请求超过这么久还没回来，就认定它挂了
 
   /* 为什么不用 fetch：fetch 的超时只能靠 setTimeout(abort) 来实现，而 setTimeout
      正是被节流的那个东西 —— 计时器一冻，abort 永远不发，请求永远挂在那儿。
@@ -1394,6 +1396,7 @@ window.onerror = function(msg, src, line, col){
     if (polling) return;
     polling = true;
     var gen = ++pollGen;
+    polls++;
     pollStartedAt = Date.now();
 
     bridgeGet('/status', 5000)
@@ -1432,7 +1435,11 @@ window.onerror = function(msg, src, line, col){
       .then(function(){
         if(gen !== pollGen) return;
         polling = false;
-        setTimeout(poll, pollGap);
+        // 只留一个定时器句柄：native 每秒还会踢一脚 __forcePoll，踢出来的那轮
+        // 完成时如果各自再挂一个 setTimeout，链就会越堆越多（实测 5.5 次/秒，
+        // 是设计值的四倍多，白白打桥接）。
+        clearTimeout(pollTimer);
+        pollTimer = setTimeout(poll, pollGap);
       });
   }
 
@@ -1484,6 +1491,7 @@ window.onerror = function(msg, src, line, col){
       lastOkAgo: Math.round((Date.now() - lastOkAt) / 1000),
       gap: pollGap,
       breaks: stuckBreaks,
+      polls: polls,
       down: bridgeDown,
       href: location.href
     };

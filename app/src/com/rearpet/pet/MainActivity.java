@@ -56,6 +56,8 @@ public class MainActivity extends Activity {
      * 没有正确口令的广播一律丢弃（防止任意第三方 App 往宠物页面注入 JS）。
      */
     private volatile String bcastToken = null;
+    /** 桥接健康探测线程（见 startBridgeProbe） */
+    private Thread bridgeProbeThread;
     /** 每次进程启动都换一个值，用于绝对避免命中旧缓存 */
     private final long bootNonce = System.currentTimeMillis();
 
@@ -225,6 +227,7 @@ public class MainActivity extends Activity {
         // 之后服务端怎么改都不动（真机遇到过，排查了很久）。
         // 原生 Handler 不受这个节流影响，所以每秒踢一脚页面的轮询入口。
         startPollNudge();
+        startBridgeProbe();
     }
 
     /**
@@ -321,9 +324,94 @@ public class MainActivity extends Activity {
         int inflight = numField(probe, "\"inflightMs\":");
         int ago = numField(probe, "\"lastOkAgo\":");
         bridgeDownSeen = probe.contains("\"down\":true");
+
+        // 记录"页面最近一次成功往返"的时间。WebView 的网络栈会自己卡死：
+        // 页面里连新发的 fetch 都不返回，而手机 curl 桥接还是 200。
+        // 这种时候页面自报的 inflight 会被断路器反复清零，上面的条件永远不成立，
+        // 所以只能由原生这边拿"自己的健康探测"和它对比。
+        if (ago >= 0 && ago <= 5) lastPageOkAt = System.currentTimeMillis();
+
         if (inflight > 20000) {
-            maybeReload("request stuck " + inflight + "ms (lastOkAgo=" + ago + "s)");
+            // 同理：熄屏时请求会挂住，这时重载没有意义
+            if (isInteractive()) maybeReload("request stuck " + inflight + "ms (lastOkAgo=" + ago + "s)");
         }
+        maybeReloadWedged(ago);
+    }
+
+    /**
+     * 页面网络栈卡死时重载。
+     *
+     * 判据：页面已经 25 秒没有一次成功往返，但**原生自己**探得到桥接。
+     * 两者矛盾就说明是页面/WebView 那一侧坏了，重载是唯一出路。
+     */
+    private void maybeReloadWedged(int ago) {
+        if (lastPageOkAt <= 0) return;
+        if (System.currentTimeMillis() - lastPageOkAt < 25000) return;
+        if (!nativeBridgeOk) return;          // 电脑那边也不通，那就不是页面的问题
+        // 屏幕黑了 / 不在前台时不判："熄屏后 WebView 的请求会挂住"是系统行为，
+        // 这时候重载只会把页面反复打回起点，醒来还是那个画面。
+        if (!isInteractive()) return;
+        maybeReload("page wedged: no round-trip for " + ago + "s but native probe is OK");
+        lastPageOkAt = System.currentTimeMillis();   // 别连着刷
+    }
+
+    /** 屏幕是否亮着且本 Activity 在前台。 */
+    private boolean isInteractive() {
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager)
+                    getSystemService(android.content.Context.POWER_SERVICE);
+            if (pm != null && !pm.isInteractive()) return false;
+            if (!hasWindowFocus() && !petShown) return false;
+            return true;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
+    /** 页面最近一次成功往返的本地时间（毫秒） */
+    private volatile long lastPageOkAt = 0;
+    /** 原生自己探到的桥接是否可达（后台线程更新，别在主线程发请求） */
+    private volatile boolean nativeBridgeOk = false;
+
+    /**
+     * 每 10 秒在后台线程探一次桥接。
+     *
+     * 为什么要原生自己探：页面卡死时它自报的一切都不可信（连 fetch 都不返回），
+     * 必须有一个独立于 WebView 的健康信号，才能判断"是页面坏了"还是"电脑不通"。
+     */
+    private void startBridgeProbe() {
+        if (bridgeProbeThread != null) return;
+        bridgeProbeThread = new Thread(new Runnable() {
+            @Override public void run() {
+                while (!isFinishing()) {
+                    boolean ok = false;
+                    java.net.HttpURLConnection c = null;
+                    try {
+                        c = (java.net.HttpURLConnection) new java.net.URL(
+                                "http://127.0.0.1:8080/status").openConnection();
+                        c.setConnectTimeout(2000);
+                        c.setReadTimeout(2000);
+                        c.setUseCaches(false);
+                        ok = c.getResponseCode() == 200;
+                        // 必须把流读掉，否则连接不释放
+                        java.io.InputStream in = c.getInputStream();
+                        byte[] buf = new byte[512];
+                        while (in.read(buf) > 0) { /* drain */ }
+                        in.close();
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (c != null) c.disconnect();
+                    }
+                    if (ok != nativeBridgeOk) {
+                        nativeBridgeOk = ok;
+                        Log.i(TAG, "native probe: bridge " + (ok ? "reachable" : "unreachable"));
+                    }
+                    try { Thread.sleep(10000); } catch (InterruptedException e) { return; }
+                }
+            }
+        }, "rearpet-probe");
+        bridgeProbeThread.setDaemon(true);
+        bridgeProbeThread.start();
     }
 
     /**

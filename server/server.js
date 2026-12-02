@@ -32,7 +32,12 @@ function send(res, code, body, type) {
   res.writeHead(code, {
     'Content-Type': type || 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*'
+    'Access-Control-Allow-Origin': '*',
+    // 强制关连接。页面经 adb reverse 连过来，那条隧道会把空闲的 keep-alive
+    // 连接悄悄丢掉，而 WebView 仍然复用死 socket —— 表现就是 fetch 永远不返回，
+    // 请求越积越多，最后整个页面"卡住"（手机 curl 却一直是 200）。
+    // 每次新连接的开销在回环上可以忽略。
+    'Connection': 'close'
   });
   res.end(body);
 }
@@ -46,6 +51,12 @@ const server = http.createServer((req, res) => {
     // 以前它不留任何痕迹，排"背屏没反应"时只能靠猜。
     now.hits = (now.hits || 0) + 1;
     now.lastHit = Date.now();
+    if (process.env.TRACE_STATUS) {
+      // 排障用：按 UA 分组统计，一眼看出是不是有多个客户端在轮询
+      const ua = String(req.headers['user-agent'] || '-').slice(0, 48);
+      now._ua = now._ua || {};
+      now._ua[ua] = (now._ua[ua] || 0) + 1;
+    }
     return send(res, 200, JSON.stringify(now), MIME['.json']);
   }
   if (p === '/set') {

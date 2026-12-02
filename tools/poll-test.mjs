@@ -318,7 +318,8 @@ async function main() {
   check('失联时页面仍在重试（没有僵死）', failed >= 2, `${failed} 次 503, ${down}`);
 
   mode = 'pass';
-  await sleep(2500);
+  // 失联后 pollGap 会退到 4000ms，恢复至少要等下一轮，别只等 2.5 秒
+  await sleep(6500);
   const back = String(await js('window.__forcePoll()'));
   const ago2 = lastOkAgo(back);
   check('恢复后重新拿到状态', Number.isFinite(ago2) && ago2 <= 6, `lastOkAgo=${ago2}s, ${back}`);
