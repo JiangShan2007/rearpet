@@ -125,6 +125,15 @@ if ("$stillPaused" -match 'paused') {
     & $adb @adbArgv shell "rm -f $pausedPath" 2>$null | Out-Null
     $stillPaused = & $adb @adbArgv shell "ls $pausedPath 2>/dev/null" 2>$null
 }
+
+# RACE: the old petd writes that flag from its own kill handler, and that write
+# can land AFTER the rm above (we watched it happen: rm reported clean, then the
+# flag was back a few seconds later). So do the delete once more at the very end,
+# after the old processes are certainly gone, and give the handler a moment.
+Start-Sleep -Milliseconds 800
+& $adb @adbArgv shell "rm -f $pausedPath" 2>$null | Out-Null
+Start-Sleep -Milliseconds 300
+$stillPaused = & $adb @adbArgv shell "ls $pausedPath 2>/dev/null" 2>$null
 Say ""
 if ("$stillPaused" -match 'paused') {
     Say "WARNING: could not clear the paused flag at $pausedPath"
