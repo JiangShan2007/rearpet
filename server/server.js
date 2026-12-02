@@ -42,6 +42,10 @@ const server = http.createServer((req, res) => {
   const p = u.pathname;
 
   if (p === '/status') {
+    // hits 是"页面还在不在轮询"的唯一服务端证据。
+    // 以前它不留任何痕迹，排"背屏没反应"时只能靠猜。
+    now.hits = (now.hits || 0) + 1;
+    now.lastHit = Date.now();
     return send(res, 200, JSON.stringify(now), MIME['.json']);
   }
   if (p === '/set') {

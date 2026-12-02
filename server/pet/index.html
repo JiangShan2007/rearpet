@@ -323,6 +323,14 @@
   /* lost（链路断了→自主模式）：还能动，只是没精神 */
   .state-lost #pet img{filter:saturate(.75) brightness(.9);}
 
+  /* 戳一下的"确认"：整只弹一下。任何状态下都能看见。 */
+  #petwrap.poke-pop #pet{animation:pokePop .26s cubic-bezier(.34,1.6,.5,1);}
+  @keyframes pokePop{
+    0%{transform:scale(1);}
+    40%{transform:scale(1.07,.94);}
+    100%{transform:scale(1);}
+  }
+
   /* ---------- 戳的反应 ---------- */
   /* 发呆：被戳醒，先压再弹 */
   /* ---------- 戳的反应（叠在 #react 层，恒等变换起止，不打断下面的呼吸） ----------
@@ -922,8 +930,8 @@ window.onerror = function(msg, src, line, col){
 
   function reactionFor(){
     if(cur === 'working') return 'glance';
-    if(cur === 'waiting') return 'soothe';
-    if(cur === 'asking')  return 'soothe';
+    if(cur === 'waiting') return 'hop';       // 等待时被戳：真跳一下，别只是轻轻晃
+    if(cur === 'asking')  return 'hop';       // 卡在等你：也跳，催你看一眼
     if(cur === 'error')   return 'hurt';
     if(cur === 'done')    return 'nuzzle';
     return pickRx();
@@ -938,6 +946,7 @@ window.onerror = function(msg, src, line, col){
 
   // 连戳计数：2.2 秒内戳到第 3 下，她就烦了
   var pokeTimes = [];
+  var pokePopTimer = 0;
   // 本地戳完之后的一小段静默期，防止「本地戳 → 上报 → 轮询回来 → 又被戳」死循环
   var suppressUntil = 0;
 
@@ -978,6 +987,15 @@ window.onerror = function(msg, src, line, col){
         .then(function(j){ if(j && j.pokeAt) lastPoke = j.pokeAt; })
         .catch(function(){});
     }
+
+    /* 不管什么状态，戳下去必须有一个"整只弹一下"的确认 ——
+       状态自带的循环动画（等着的蹦跳、干活的视频）会把单个部件的动作盖掉，
+       用户就会觉得"戳了没反应"。这一步是给触觉反馈兜底的。 */
+    wrap.classList.remove('poke-pop');
+    void wrap.offsetWidth;
+    wrap.classList.add('poke-pop');
+    clearTimeout(pokePopTimer);
+    pokePopTimer = setTimeout(function(){ wrap.classList.remove('poke-pop'); }, 260);
   }
 
   window.__poke = poke;
