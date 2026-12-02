@@ -30,6 +30,8 @@ FILES = [
     "vid/work_intro.mp4",
     "vid/work_loop.mp4",
     "vid/work_poke.mp4",
+    # 被拎起来（往上拖）时的悬空素材
+    "vid/lift.mp4",
 ]
 
 

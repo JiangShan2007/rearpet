@@ -71,6 +71,20 @@
   #vWorkIntro,#vWorkLoop,#vWorkPoke{position:absolute;left:0;top:0;width:100%;height:100%;
     z-index:2;object-fit:cover;opacity:0;pointer-events:none;transition:opacity .2s linear;}
   #vWorkIntro.on,#vWorkLoop.on,#vWorkPoke.on{opacity:1;}
+
+  /* 被拎起来（往上拖）：整帧换成"悬空"那段素材。
+     它自带和舞台同色的背景与地面线。素材里她比立绘大 31%，而我们只能整帧铺满
+     （否则平移/缩小都会露出一块方框边），所以这里干脆做成一个"镜头推近"的悬空
+     姿态：不缩、不横移，只跟着手上下走。松手回到立绘。 */
+  #vLift{position:absolute;left:0;top:0;width:100%;height:100%;z-index:3;
+    object-fit:cover;opacity:0;pointer-events:none;mix-blend-mode:screen;
+    transition:opacity .12s linear;}
+  #vLift.on{opacity:1;animation:liftIn .28s cubic-bezier(.3,.9,.4,1);}
+  @keyframes liftIn{
+    from{transform:scale(1.05);}
+    to{transform:scale(1);}
+  }
+  #petwrap.lifting{opacity:0;}
   #petwrap.inwork{opacity:0;transition:opacity .2s linear;}
 
   #shadow{position:absolute;left:-41px;bottom:-4px;width:82px;height:15px;
@@ -440,6 +454,8 @@
   <video id="vWorkLoop"  src="vid/work_loop.mp4"  muted playsinline preload="auto" loop></video>
   <!-- 干活时戳一下的反应：她抬头看你。独立一段，播完回到打字循环。 -->
   <video id="vWorkPoke"  src="vid/work_poke.mp4"  muted playsinline preload="auto"></video>
+  <!-- 被拎起来（往上拖）：悬空晃。循环播放，松手就收回。 -->
+  <video id="vLift"      src="vid/lift.mp4"      muted playsinline preload="auto" loop></video>
 
   <div id="petwrap" class="state-idle">
     <div id="shadow"></div>
@@ -1068,6 +1084,58 @@ window.onerror = function(msg, src, line, col){
     pos.y = Math.min(maxY, Math.max(minY, pos.y));
   }
 
+  /* ---------- 被拎起来：整帧换成"悬空"素材 ----------
+     素材里她比立绘大 31%，且只有她自己是干净的（背景是渐变+柔光，抠不干净）。
+     所以这是一个"镜头推近"的悬空姿态：整帧铺满舞台，只跟着手上下走，
+     横向不跟（跟了就会露出方框边）。松手回到立绘和原来的位置。 */
+  var vLift = document.getElementById('vLift');
+  var liftOn = false;
+  var liftTimer = 0;
+  var LIFT_AT = -26;          // 往上拖超过这么多 px 才算"拎起来"（小幅度挪动不触发）
+  var LIFT_DELAY = 220;       // 拖起来后停一下才换姿态，避免快速拖动时闪
+
+  function updateLiftPos(){
+    if (!liftOn || !vLift) return;
+    // 不跟手：素材正好铺满舞台，任何平移都会在边上露出下面那层。
+    // 换姿态本身已经表达了"被拎起来"，横向位置由松手后的落点决定。
+    vLift.style.transform = '';
+  }
+
+  function setLift(on){
+    if (on === liftOn) return;
+    liftOn = on;
+    if (!vLift) return;
+    if (on) {
+      wrap.classList.add('lifting');
+      vLift.classList.add('on');
+      updateLiftPos();
+      var p = vLift.play();
+      if (p && p.catch) p.catch(function(){});
+      console.log('[lift] on');
+    } else {
+      vLift.classList.remove('on');
+      try { vLift.pause(); } catch (e) { }
+      wrap.classList.remove('lifting');
+      console.log('[lift] off');
+    }
+  }
+
+  /** 拖到一半：够高就先排上换姿态，够低就立刻换回来。 */
+  function liftFromDrag(){
+    if (pos.y < LIFT_AT) {
+      if (!liftOn && !liftTimer) {
+        liftTimer = setTimeout(function(){
+          liftTimer = 0;
+          if (drag) setLift(true);   // 还按着才换，已经松手就算了
+        }, LIFT_DELAY);
+      }
+    } else {
+      clearTimeout(liftTimer);
+      liftTimer = 0;
+      setLift(false);
+    }
+  }
+
   try {
     var saved = JSON.parse(localStorage.getItem('rearpet.pos') || 'null');
     if (saved && isFinite(saved.x)) { pos.x = saved.x; }
@@ -1082,6 +1150,9 @@ window.onerror = function(msg, src, line, col){
       + ' dt=' + (Date.now() - drag.t) + 'ms -> tap=' + isTap);
     drag = null;
     wrap.classList.remove('dragging');
+    setLift(false);         // 松手先收回"悬空"素材，再让她落回地面
+    clearTimeout(liftTimer);
+    liftTimer = 0;
     setView(frontView());   // idle 时该回 idle 图层，硬切 'front' 会把 idle 层彻底关掉
 
     // 松手落回地面（只记住水平位置）
@@ -1123,6 +1194,9 @@ window.onerror = function(msg, src, line, col){
       setView('side');
       setMirror(dx > 0); // 朝被拖的方向看
     }
+    // 往上拎过阈值就换成"悬空"素材（停一下才换，快速拖动不闪）
+    liftFromDrag();
+    updateLiftPos();
     e.preventDefault();
   }, { passive: false });
 
