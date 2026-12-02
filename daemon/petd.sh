@@ -199,8 +199,22 @@ pet_process_alive() {
 # 让出背屏：官方桌面是 1 号屏的 home，普通 app 没法"启动"它盖在自己头上
 # （am start 会回一句 brought to the front，画面不变）。所以改成通知 App 自己
 # 退到后台 —— 退下去露出来的就是 home。见 MainActivity 里的 BACK 分支。
+#
+# token 必须带：接收器是导出的（shell 发不进 NOT_EXPORTED 的），App 用口令
+# 区分"自己人"和"任意第三方 App"。口令文件由 App 启动时写在本 App 私有目录。
+BCAST_TOKEN_F=/storage/emulated/0/Android/data/com.rearpet.pet/files/.bcast.token
+bcast() {
+    tok=$(cat "$BCAST_TOKEN_F" 2>/dev/null)
+    if [ -n "$tok" ]; then
+        am broadcast -a "$1" --es token "$tok" >/dev/null 2>&1
+    else
+        # 老版本 App 没写口令：退回不带 token（接收端会拒，但至少不崩）
+        am broadcast -a "$1" >/dev/null 2>&1
+    fi
+}
+
 show_official() {
-    am broadcast -a com.rearpet.pet.BACK >/dev/null 2>&1
+    bcast com.rearpet.pet.BACK
 }
 
 # 1 号屏现在最上面那个任务。
@@ -338,19 +352,24 @@ request_loop() {
     while :; do
         if [ -f "$REQ" ]; then
             ts=$(cat "$REQ" 2>/dev/null)
-            rm -f "$REQ" 2>/dev/null
             now=$(date +%s)
             # 闸门是必须的。App 在"自己认为还没到背屏"的时候会反复写这个文件，
             # 不设冷却就会变成每 2 秒搬一次的死循环（任务号一路涨）。
-            if [ $((now - lastreq)) -ge 3 ]; then
-                lastreq=$now
-                log "req: App 请求上背屏 (ts=$ts)"
-                setmode pet
-                place_pet soft
-                echo 0 > "$CNTF"
-            else
-                log "req: 3 秒内重复请求，忽略"
+            #
+            # 但顺序很重要：先判冷却、再删文件。以前是先 rm 再判，落在冷却窗里的
+            # 那次请求被直接吞掉 —— 而 App/Launcher 都只写一次、不会重写，
+            # 于是"点了图标没反应"。
+            if [ $((now - lastreq)) -lt 3 ]; then
+                log "req: 3 秒内重复请求，忽略（文件留着，下一轮重试）"
+                sleep 1
+                continue
             fi
+            rm -f "$REQ" 2>/dev/null
+            lastreq=$now
+            log "req: App 请求上背屏 (ts=$ts)"
+            setmode pet
+            place_pet soft
+            echo 0 > "$CNTF"
         fi
         sleep 1
     done

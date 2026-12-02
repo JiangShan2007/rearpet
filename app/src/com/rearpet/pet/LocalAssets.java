@@ -77,6 +77,10 @@ public class LocalAssets {
                 continue;
             }
             try {
+                // 读超时必须有：只有单线程 accept，一个"连上但不发字节"的连接
+                // （预连接、半开连接、被挂起的 WebView 请求）会把 readLine 卡死，
+                // accept 再也回不来，离线副本的图片/视频全部加载不出来。
+                sock.setSoTimeout(5000);
                 handle(sock);
             } catch (Throwable ignored) {
                 // 单个请求出错不能让服务停摆

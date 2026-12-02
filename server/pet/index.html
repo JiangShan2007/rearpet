@@ -629,7 +629,12 @@ window.onerror = function(msg, src, line, col){
 
   var cur = '__init';
   var curView = 'front';
-  var lastPoke = 0;
+  // 重载不该重放：服务端的 pokeAt 在进程存活期间一直留着，而页面每次 reload
+  // 都把 lastPoke 归零 -> 会把几分钟前那一下再演一次。把水位记在本地，重载后
+  // 遇到同一个 pokeAt 值直接视为已消费（时间戳精确到毫秒，相等即同一次）。
+  var lastPoke = (function(){
+    try { return Number(localStorage.getItem('rearpet.pokeAt') || 0) || 0; } catch(e){ return 0; }
+  })();
   var rxTimer = null;
   var viewTimer = null;
   var qs = new URLSearchParams(location.search);
@@ -1077,7 +1082,7 @@ window.onerror = function(msg, src, line, col){
       + ' dt=' + (Date.now() - drag.t) + 'ms -> tap=' + isTap);
     drag = null;
     wrap.classList.remove('dragging');
-    setView('front');
+    setView(frontView());   // idle 时该回 idle 图层，硬切 'front' 会把 idle 层彻底关掉
 
     // 松手落回地面（只记住水平位置）
     pos.y = 0;
@@ -1123,13 +1128,19 @@ window.onerror = function(msg, src, line, col){
 
   document.addEventListener('pointerup', function(e){
     if (!drag) return;
+    // 必须是发起拖拽的那根手指。双指手势时第二根手指若落在 #hit 之外，
+    // 它的 pointerdown 收不到（取消逻辑失效），但抬起时会冒泡到这里把拖拽
+    // 提前结束、还可能被判定成"点了一下" —— 用户做双指滑动，宠物却被戳了。
+    if (e.pointerId !== drag.id) return;
     setMirror(false);
     endDrag(false);
     e.preventDefault();
   }, { passive: false });
 
-  document.addEventListener('pointercancel', function(){
+  document.addEventListener('pointercancel', function(e){
     if (!drag) return;
+    // 同 pointerup：只认发起拖拽的那根手指，别被第二根手指的 cancel 连带结束
+    if (e && e.pointerId !== drag.id) return;
     setMirror(false);
     endDrag(true);
   });
@@ -1155,18 +1166,31 @@ window.onerror = function(msg, src, line, col){
     walking = false;
     walkStartedAt = 0;
     wrap.classList.remove('walking');
-    // 过渡可能进行到一半：读一下实际位置，避免回弹跳变
-    try {
-      var m = getComputedStyle(wrap).transform;
-      if (m && m !== 'none') {
-        var mm = m.match(/matrix\(([^)]+)\)/);
-        if (mm) { var v = mm[1].split(','); pos.x = parseFloat(v[4]); }
-      }
-    } catch (e) { }
+    // 过渡可能进行到一半：读一下实际位置，避免回弹跳变。
+    // 但干活场景下 wrap 的 transform 是工位偏移（workStart 写的 53.1/3.4），
+    // 这时候读回来会把"家"污染成工位 —— 后果是从此每轮干完都停在工位、走不回来。
+    // 所以干活期间位置由工位场景管，这里不读。
+    if (!workOn) {
+      try {
+        var m = getComputedStyle(wrap).transform;
+        if (m && m !== 'none') {
+          var mm = m.match(/matrix\(([^)]+)\)/);
+          if (mm) { var v = mm[1].split(','); pos.x = parseFloat(v[4]); }
+        }
+      } catch (e) { }
+    }
     wrap.style.transition = '';
-    applyPos();
+    // 干活期间 wrap 的 transform 属于工位场景：这里不能 applyPos()，
+    // 否则会在视频还在淡出的同时把她瞬移回家（画面里两个她），
+    // 然后 workStop 的"走回去"又因为距离为 0 变成原地踏步。
+    if (!workOn) applyPos();
     stopWalkAnim();
     setMirror(false);
+    // 打断走路时，walkTo 的 done 回调就不会来了 —— 而漫游链正是在那个回调里
+    // 续期的。不补这一下，宠物会从此站着不动（直到页面 reload）。
+    if (cur === 'idle' && !drag && typeof scheduleRoam === 'function') {
+      scheduleRoam(6000 + Math.random() * 6000);
+    }
   }
 
   function walkTo(tx, done){
@@ -1305,9 +1329,8 @@ window.onerror = function(msg, src, line, col){
         if(bridgeDown){ bridgeDown = false; pollGap = 800; }
         applyState(j.state || 'idle');
         if(j.pokeAt && j.pokeAt !== lastPoke){
-          console.log('[remote-poke] pokeAt=' + j.pokeAt + ' last=' + lastPoke
-            + ' suppress=' + suppressUntil + ' now=' + Date.now());
           lastPoke = j.pokeAt;
+          try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
           if(Date.now() > suppressUntil) poke('remote');
         }
         // 服务端下发的调试指令（免去 adb 传参的引号麻烦）
@@ -1315,6 +1338,10 @@ window.onerror = function(msg, src, line, col){
           lastCmdId = j.cmd.id;
           try { eval(j.cmd.js); }
           catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
+          // 回执：服务端收到后清掉这条指令。不然页面每次 reload（僵死重载、
+          // RELOAD 广播、重进背屏）都会把最后一条历史指令再执行一遍，
+          // 遇到 location.reload 那种还成了刷新循环。
+          finally { bridgeGet('/cmdack?id=' + j.cmd.id, 3000).catch(function(){}); }
         }
       })
       .catch(function(){

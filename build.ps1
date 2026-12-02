@@ -127,6 +127,7 @@ $apk = Join-Path $root "rearpet.apk"
     --out $apk (Join-Path $out "aligned.apk")
 if ($LASTEXITCODE -ne 0) { throw "apksigner failed" }
 & (Join-Path $bt "apksigner.bat") verify $apk | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
 
 Write-Host ""
 Write-Host ("OK  ->  {0}  ({1} KB)" -f $apk, [math]::Round((Get-Item $apk).Length/1KB,1))

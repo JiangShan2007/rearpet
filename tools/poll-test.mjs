@@ -333,6 +333,7 @@ async function main() {
 
   await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*/status*', requestStage: 'Request' }] });
   mode = 'fail';
+  failed = 0;                 // 每个场景自己数，否则会继承上一个场景的计数导致断言恒真
   await js('window.__mark = "alive"');
 
   const t4 = Date.now();

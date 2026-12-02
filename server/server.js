@@ -69,10 +69,21 @@ const server = http.createServer((req, res) => {
     console.log('[page error] ' + m);
     return send(res, 200, 'ok');
   }
+  if (p === '/cmdack') {
+    // 页面执行完 /cmd 下发的调试指令后回执一次：收到就清掉，
+    // 免得页面每次 reload 都把最后一条历史指令再执行一遍（遇到
+    // location.reload 那种还会变成刷新循环）。
+    const id = Number(u.searchParams.get('id'));
+    if (now.cmd && now.cmd.id === id) delete now.cmd;
+    return send(res, 200, 'ok');
+  }
   if (p === '/cmd') {
     const js = u.searchParams.get('js');
     if (js) {
-      now.cmd = { id: (now.cmd ? now.cmd.id : 0) + 1, js: js };
+      // id 必须单调递增：不能用 now.cmd.id + 1，因为页面 /cmdack 之后我们会把
+      // now.cmd 清掉，那样下一条又从 1 开始，页面记着 lastCmdId=1 就会一直忽略。
+      now.cmdSeq = (now.cmdSeq || 0) + 1;
+      now.cmd = { id: now.cmdSeq, js: js };
       console.log('[cmd] ' + js.slice(0, 80));
     }
     return send(res, 200, JSON.stringify(now), MIME['.json']);
@@ -117,8 +128,10 @@ const server = http.createServer((req, res) => {
   });
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`rearpet bridge on http://0.0.0.0:${PORT}`);
+server.listen(PORT, '127.0.0.1', () => {
+  // 只绑回环：手机走 adb reverse 连过来，本来就是 127.0.0.1。
+  // 绑 0.0.0.0 会把 /cmd（页面内任意 JS 执行）暴露给整个局域网，没必要。
+  console.log(`rearpet bridge on http://127.0.0.1:${PORT}`);
 });
 
 // ---------------------------------------------------------------------------

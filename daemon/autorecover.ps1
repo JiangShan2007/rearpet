@@ -146,7 +146,9 @@ try {
                 # redirection writes UTF-16LE while Log() writes UTF-8, and the
                 # two interleave into unreadable text. Capture and route through
                 # Log() so the whole file stays one encoding.
-                $deployOut = & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "install.ps1") 2>&1
+                $deployArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'install.ps1'))
+                if ($Serial) { $deployArgs += @('-Serial', $Serial) }   # multi-device: install.ps1 exits 1 without it
+                $deployOut = & powershell @deployArgs 2>&1
                 foreach ($ln in $deployOut) {
                     $s = "$ln".TrimEnd()
                     if ($s) { Log ("  | " + $s) }

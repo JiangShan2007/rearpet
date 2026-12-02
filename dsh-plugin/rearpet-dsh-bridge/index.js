@@ -58,6 +58,7 @@ export function apply(ctx, config) {
   let lastPushed = null;      // 上一次成功推给的 state
   let pendingTimer = null;    // 去抖计时器
   let pushInFlight = false;
+let pushAgain = false;      // 推的过程中又变了状态，推完要补一次
   let lastErrorLog = 0;
 
   ctx.on('session/event', (session, event) => {
@@ -233,7 +234,8 @@ export function apply(ctx, config) {
   }
 
   async function push(force) {
-    if (pushInFlight) return;
+    // 正在推的那一瞬间又来了新状态：不能静默丢掉，记一笔，等这次推完再补一次。
+    if (pushInFlight) { pushAgain = true; return; }
     pushInFlight = true;
     try {
       const state = aggregate(Date.now());
@@ -260,6 +262,11 @@ export function apply(ctx, config) {
       }
     } finally {
       pushInFlight = false;
+      if (pushAgain) {
+        pushAgain = false;
+        // 下一拍补推，别在同一个微任务里递归
+        setTimeout(() => { push().catch(() => {}); }, 0).unref?.();
+      }
     }
   }
 
@@ -271,12 +278,28 @@ export function apply(ctx, config) {
       } catch {
         return resolve(false);
       }
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hardStop);
+        resolve(ok);
+      };
+      // 硬超时：req 的 timeout / error / res 的 end 任何一条没来，都不能让这个 Promise
+      // 永远挂着 —— 它一挂住，pushInFlight 就永远是 true，插件对桥接的输出会彻底死掉
+      // 而且没有任何日志（只能靠 15s resync，可 resync 也会被同一个 flag 挡住）。
+      const hardStop = setTimeout(() => { try { req.destroy(); } catch {} done(false); }, 5000);
+      hardStop.unref?.();
       const req = http.get(url, { timeout: 3000 }, (res) => {
+        // 响应流自身出错 / 被对端半关掉，也必须 settle
+        res.on('error', () => done(false));
+        res.on('aborted', () => done(false));
+        res.on('end', () => done(res.statusCode >= 200 && res.statusCode < 300));
         res.resume();
-        res.on('end', () => resolve(res.statusCode >= 200 && res.statusCode < 300));
       });
-      req.on('timeout', () => { req.destroy(); resolve(false); });
-      req.on('error', () => resolve(false));
+      req.on('timeout', () => { req.destroy(); done(false); });
+      req.on('error', () => done(false));
+      req.on('close', () => { /* 正常关闭时 res 的 end 已经 settle 了 */ });
     });
   }
 

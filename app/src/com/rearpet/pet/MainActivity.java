@@ -51,6 +51,11 @@ public class MainActivity extends Activity {
 
     /** 内置副本由 app 自己的本地服务提供（端口运行时才知道，见 LocalAssets） */
     private volatile String localUrl = null;
+    /**
+     * 广播口令。注册接收器之前生成并落到 App 私有目录，petd 发广播时带上它；
+     * 没有正确口令的广播一律丢弃（防止任意第三方 App 往宠物页面注入 JS）。
+     */
+    private volatile String bcastToken = null;
     /** 每次进程启动都换一个值，用于绝对避免命中旧缓存 */
     private final long bootNonce = System.currentTimeMillis();
 
@@ -65,7 +70,7 @@ public class MainActivity extends Activity {
     private long lastNudgePostedAt;      // 上一脚是什么时候踢的
     private long lastNudgeAckAt;         // 最近一次收到回话的时间
     private String lastNudgeReport = ""; // 页面最近一次自报的状态（__petPoll 的 JSON）
-    private int lastBreaks = -1;         // 页面自报的断路器次数，用来发现"它死过一次"
+    private int lastBreaks = 0;          // 页面自报的断路器次数；初值必须与页面一致(0)，否则启动时必报一条假警
     private boolean noHookLogged;
     /** 页面自报桥接不通（电脑关机 / 拔线）。这时没必要每秒踢，放慢到 3 秒，省点电 */
     private boolean bridgeDownSeen;
@@ -112,6 +117,7 @@ public class MainActivity extends Activity {
             Log.e(TAG, "local asset server error", t);
         }
 
+        writeBcastToken();
         registerRx();
 
         // 关键分岔：只有在背屏上才画宠物。
@@ -272,7 +278,7 @@ public class MainActivity extends Activity {
                             + " (ui thread or webview stalled)");
                 }
                 // 踢了 15 脚一句都没回：先 reload 再说，这是最后的手段
-                if (nudgeMissStreak == 15) maybeReload("no ack for 15 nudges");
+                if (nudgeMissStreak >= 15) { maybeReload("no ack for 15+ nudges"); nudgeMissStreak = 0; }
 
                 ui.postDelayed(this, bridgeDownSeen ? 3000L : 1000L);
             }
@@ -395,7 +401,7 @@ public class MainActivity extends Activity {
         setContentView(buildHint());
         trySelfLaunchToRear();
         writeRelocateRequest();
-        ui.postDelayed(pollDisplay, 400);
+        restartPollDisplay();
     }
 
     private TextView hintView;
@@ -468,6 +474,13 @@ public class MainActivity extends Activity {
 
     private int pollCount = 0;
 
+    /** 重新开始一轮"等自己被搬到背屏"：计数必须清零，否则第二次一分钟预算一上来就被用光。 */
+    private void restartPollDisplay() {
+        pollCount = 0;
+        ui.removeCallbacks(pollDisplay);   // 同一个 Runnable 可能已经挂着一条自续期链
+        ui.postDelayed(pollDisplay, 400);
+    }
+
     /** 屏幕/尺寸变了就重新判断一次该显示提示还是宠物。 */
     private void syncDisplay() {
         boolean rear = onRear();
@@ -497,12 +510,53 @@ public class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- 广播指令
 
+    /**
+     * 生成本次进程的广播口令并写到 App 私有目录（<external files>/.bcast.token）。
+     *
+     * 为什么要它：接收器必须是 RECEIVER_EXPORTED 的（petd 用 `am broadcast` 发，
+     * 普通 shell 进不了 NOT_EXPORTED 的接收器），于是任何第三方 App 都能发同名广播。
+     * EVAL 那条分支会在宠物 WebView 里执行任意 JS，同源就能调 127.0.0.1:8080 的
+     * /set /poke /cmd —— 必须挡住。口令文件只有本 App 和 adb shell 读得到。
+     */
+    private void writeBcastToken() {
+        try {
+            byte[] b = new byte[16];
+            new java.security.SecureRandom().nextBytes(b);
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x));
+            bcastToken = sb.toString();
+            java.io.File dir = getExternalFilesDir(null);
+            if (dir != null) {
+                java.io.File f = new java.io.File(dir, ".bcast.token");
+                java.io.FileOutputStream out = new java.io.FileOutputStream(f, false);
+                out.write(bcastToken.getBytes("UTF-8"));
+                out.close();
+                // 让 shell 也能读（默认 600 只有 app 自己可读，shell 是 root 组未必可读）
+                f.setReadable(true, false);
+                Log.i(TAG, "broadcast token written to " + f.getAbsolutePath());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "broadcast token write failed", t);
+        }
+    }
+
     private void registerRx() {
         rx = new BroadcastReceiver() {
             @Override
             public void onReceive(Context c, Intent i) {
                 String a = i.getAction();
                 if (a == null) return;
+                // 这些广播是 RECEIVER_EXPORTED 的（petd 用 am broadcast 发，没有系统签名
+                // 就发不进 NOT_EXPORTED 的接收器）。不收口令的话，手机上任何第三方 App
+                // 都能 sendBroadcast 一条 EVAL 在宠物 WebView 里执行任意 JS ——
+                // 那个页面同源能访问 127.0.0.1:8080 的 /set /poke /cmd。
+                // 口令写在本 App 私有目录里：adb shell 读得到（够调试用），别的 App 读不到。
+                String given = i.getStringExtra("token");
+                if (bcastToken == null || given == null || !bcastToken.equals(given)) {
+                    Log.w(TAG, "broadcast rejected (bad token): " + a
+                            + " from " + i.getPackage());
+                    return;
+                }
                 if ("com.rearpet.pet.RELOAD".equals(a)) {
                     ensureWeb();
                     if (web != null) loadRemote();      // 重新试电脑上的桥接服务
@@ -557,16 +611,22 @@ public class MainActivity extends Activity {
     }
 
     private void loadLocal() {
+        // 先确认内置副本真的可用，再决定"已经退过了"。否则 localUrl 为 null 时
+        // 会先把 triedLocal 置 true，回退链就此永久断掉：页面既没远端也没本地，
+        // 而且 fallbackToLocal() 因为 triedLocal 早已短路，只能手动广播救回来。
+        String u = localUrl;
+        if (u == null) {
+            Log.e(TAG, "local asset server not ready - retrying remote instead of dying");
+            mainError = false;
+            pageLoaded = false;
+            if (web != null) loadRemote();   // 本地没起来就再试远端，别让背屏黑着
+            return;
+        }
         triedLocal = true;
         mainError = false;
         pageLoaded = false;
         if (web == null) return;
         web.removeCallbacks(remoteTimeout);
-        String u = localUrl;
-        if (u == null) {
-            Log.e(TAG, "local asset server not ready");
-            return;
-        }
         // 带一个随进程变化的参数：避免命中上一版（或被缓存过的）响应。
         // 之前 404 响应漏了 no-store，被 WebView 缓存了 24 小时，服务端明明
         // 已经修好，WebView 还在用缓存里的 404。加上它就不会再踩。
