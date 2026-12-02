@@ -862,10 +862,12 @@ window.onerror = function(msg, src, line, col){
     if (pokeBusy) {
       var dur = wPoke.duration || 0;
       var dead = wPoke.paused || wPoke.ended || (dur > 0 && wPoke.currentTime >= dur - 0.05);
-      if (!dead) { console.log('[workPoke] already playing, ignore'); return; }  // 正常在播就别打断
-      console.log('[workPoke] recover stuck pokeBusy (paused=' + wPoke.paused
-        + ' ended=' + wPoke.ended + ' t=' + wPoke.currentTime.toFixed(2) + ')');
+      // 正在播也不忽略：以前"上一段没放完就吞掉这一下"，用户看到的就是
+      // 「有时候戳了她没反应」。戳一次就该有一次反应，直接从头重播。
+      console.log('[workPoke] restart (busy=' + pokeBusy + ' dead=' + dead
+        + ' t=' + wPoke.currentTime.toFixed(2) + ')');
       pokeBusy = false;
+      clearTimeout(pokeWatch);
     }
     pokeBusy = true;
     // 每次都从第一帧开始。不重置的话，视频停在末尾时 play() 会立刻 ended，
@@ -1145,7 +1147,7 @@ window.onerror = function(msg, src, line, col){
 
   function endDrag(cancelled){
     if (!drag) return;
-    var isTap = !cancelled && drag.moved < 8 && (Date.now() - drag.t) < 450;
+    var isTap = !cancelled && drag.moved < 12 && (Date.now() - drag.t) < 700;
     console.log('[drag] cancel=' + cancelled + ' moved=' + Math.round(drag.moved)
       + ' dt=' + (Date.now() - drag.t) + 'ms -> tap=' + isTap);
     drag = null;
