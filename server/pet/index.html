@@ -85,6 +85,14 @@
     to{transform:scale(1);}
   }
   #petwrap.lifting{opacity:0;}
+
+  /* 待机：整帧站立循环。和 vLift 同一套做法（铺满 + screen 融底），
+     只是它在最底层：有活干 / 被拎起来时让位。 */
+  #vIdleVid{position:absolute;left:0;top:0;width:100%;height:100%;z-index:2;
+    object-fit:cover;opacity:0;pointer-events:none;mix-blend-mode:screen;
+    transition:opacity .18s linear;}
+  #vIdleVid.on{opacity:1;}
+  #petwrap.idle-video{opacity:0;}
   #petwrap.inwork{opacity:0;transition:opacity .2s linear;}
 
   #shadow{position:absolute;left:-41px;bottom:-4px;width:82px;height:15px;
@@ -456,6 +464,8 @@
   <video id="vWorkPoke"  src="vid/work_poke.mp4"  muted playsinline preload="auto"></video>
   <!-- 被拎起来（往上拖）：悬空晃。循环播放，松手就收回。 -->
   <video id="vLift"      src="vid/lift.mp4"      muted playsinline preload="auto" loop></video>
+  <!-- 待机：整帧的站立循环（比精灵图大、也更自然）。戳/拖时临时切回立绘。 -->
+  <video id="vIdleVid"   src="vid/idle.mp4"      muted playsinline preload="auto" loop></video>
 
   <div id="petwrap" class="state-idle">
     <div id="shadow"></div>
@@ -917,6 +927,8 @@ window.onerror = function(msg, src, line, col){
     setStatus(statusFor(s), s === 'waiting' || s === 'asking' || s === 'error');
     if(s !== 'working') setView(frontView());
     if (s === 'working') workStart(); else workStop();
+    // 待机时用那段整帧站立循环；别的状态（干活/悬空/出错…）一律让位给各自的画面
+    if (typeof refreshIdleVideo === 'function') refreshIdleVideo();
   }
 
   var RX_CLASSES = ['rx-startle','rx-hop','rx-lean','rx-shiver','rx-spin',
@@ -1141,6 +1153,46 @@ window.onerror = function(msg, src, line, col){
     }
   }
 
+  /* ---------- 待机：整帧站立循环 ----------
+     素材里她站在画面右侧、比精灵图大约 3.6 倍。所以待机就拿它当"镜头里的她"；
+     一碰就切回立绘（只有立绘能跟着手指走、能播反应动画），松手 2.5 秒后回到视频。
+     视频位置是固定的，所以她的"家"也跟着定在视频里那个位置。 */
+  // 注意 id：待机精灵图那个元素已经叫 vIdle 了，这个视频必须叫别的名字
+  var vIdle = document.getElementById('vIdleVid');
+  var idleVideoOn = false;
+  var idleBackTimer = 0;
+  /** 视频里她的中心相对舞台宽度的位置（976 里约 800），减去立绘锚点 65.15% */
+  var IDLE_VIDEO_DX = 0.8197 - 0.6515;
+
+  function idleVideoAllowed(){
+    return cur === 'idle' && !drag && !liftOn && !workOn;
+  }
+
+  function setIdleVideo(on){
+    if (on === idleVideoOn) return;
+    idleVideoOn = on;
+    if (!vIdle) return;
+    if (on) {
+      pos.x = window.innerWidth * IDLE_VIDEO_DX;   // 立绘要对齐到视频里她的位置
+      clampPos(); applyPos();
+      wrap.classList.add('idle-video');
+      vIdle.classList.add('on');
+      var p = vIdle.play();
+      if (p && p.catch) p.catch(function(){});
+      console.log('[idle-video] on');
+    } else {
+      vIdle.classList.remove('on');
+      try { vIdle.pause(); } catch (e) { }
+      wrap.classList.remove('idle-video');
+      console.log('[idle-video] off');
+    }
+  }
+
+  function refreshIdleVideo(){
+    if (idleVideoAllowed()) setIdleVideo(true);
+    else setIdleVideo(false);
+  }
+
   try {
     var saved = JSON.parse(localStorage.getItem('rearpet.pos') || 'null');
     if (saved && isFinite(saved.x)) { pos.x = saved.x; }
@@ -1169,6 +1221,12 @@ window.onerror = function(msg, src, line, col){
 
     try { savePos(); } catch (e) { }
     if (isTap) poke();
+    // 松手 2.5 秒后回到待机视频（她"站回原位"）；期间再碰就取消
+    clearTimeout(idleBackTimer);
+    idleBackTimer = setTimeout(function(){
+      idleBackTimer = 0;
+      refreshIdleVideo();
+    }, 2500);
   }
 
   hit.addEventListener('pointerdown', function(e){
@@ -1181,6 +1239,10 @@ window.onerror = function(msg, src, line, col){
       return;
     }
     try { hit.setPointerCapture(e.pointerId); } catch (err) { }
+    // 一碰就切回立绘：只有立绘能跟着手指走、能播反应动画
+    clearTimeout(idleBackTimer);
+    idleBackTimer = 0;
+    setIdleVideo(false);
     stopWalk();                                      // 打断自主走动
     drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
              ox: pos.x, oy: pos.y, t: Date.now(), moved: 0 };
@@ -1313,7 +1375,9 @@ window.onerror = function(msg, src, line, col){
     roamTimer = setTimeout(function(){
       // 保险：走路若卡住超过 6 秒，强制收尾
       if (walking && Date.now() - walkStartedAt > 6000) stopWalk();
-      if (cur === 'idle' && !drag && !walking &&
+      // 待机视频在跑的时候不走动：画面是整帧视频，走动只会让立绘在下面偷偷移动。
+      // 视频本来就占着"她就站在那儿"的叙事，漫游等切回立绘再恢复。
+      if (cur === 'idle' && !drag && !walking && !idleVideoOn &&
           (curView === 'front' || curView === 'idle')) {
         var W = window.innerWidth, baseX = W * 0.6515, half = 46;
         var minX = (W * 0.303 + half) - baseX, maxX = (W - half) - baseX;

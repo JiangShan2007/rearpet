@@ -32,6 +32,8 @@ FILES = [
     "vid/work_poke.mp4",
     # 被拎起来（往上拖）时的悬空素材
     "vid/lift.mp4",
+    # 待机时的整帧站立循环
+    "vid/idle.mp4",
 ]
 
 
