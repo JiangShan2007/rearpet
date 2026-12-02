@@ -72,6 +72,7 @@ Log "started pid=$PID adb=$adb interval=${IntervalSec}s"
 $lastDeploy = [datetime]::MinValue
 $lastBoot   = ""
 $offlineLogged = $false
+$ticks = 0
 
 try {
     while ($true) {
@@ -84,15 +85,36 @@ try {
                 continue
             }
             $offlineLogged = $false
+            $ticks++
+            # Heartbeat every 12 ticks (~1 min at 5s) so "is the watchdog even
+            # alive?" never has to be answered by guesswork again.
+            if ($ticks % 12 -eq 1) { Log "tick $ticks (device ok)" }
 
-            # 2. did the user pause it on purpose?
+            # 2. the reverse tunnel dies with every USB replug, and nothing on the
+            # phone can put it back. Without it the page cannot reach the bridge:
+            # the pet just sits there, which reads as "it is not connected to
+            # DSH". This runs BEFORE the paused check on purpose - restoring a
+            # localhost tunnel is harmless even when the pet is paused, and a
+            # stale paused flag must not be able to kill connectivity silently.
+            $rev = (& $adb @adbArgv reverse --list 2>$null) -join "`n"
+            if ($rev -notmatch '8080') {
+                & $adb @adbArgv reverse tcp:8080 tcp:8080 | Out-Null
+                Log "reverse tunnel was missing (usb replug?) - re-added"
+            }
+
+            # 3. did the user pause it on purpose?
             $p = (& $adb @adbArgv shell "ls $paused 2>/dev/null" 2>$null)
             if ("$p" -match 'paused') {
+                # Say so once a minute instead of sitting there mute: a leftover
+                # flag used to disable the whole watchdog with zero evidence.
+                if ($ticks % 12 -eq 1) {
+                    Log "paused flag present - not deploying (redeploy or remove the flag to resume)"
+                }
                 Start-Sleep -Seconds $IntervalSec
                 continue
             }
 
-            # 3. boot_id - detect a phone reboot
+            # 4. boot_id - detect a phone reboot
             $boot = (& $adb @adbArgv shell 'cat /proc/sys/kernel/random/boot_id' 2>$null)
             $boot = "$boot".Trim()
             $rebooted = ($boot -and $boot -ne $lastBoot -and $lastBoot -ne "")

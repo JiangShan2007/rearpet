@@ -38,8 +38,8 @@ const DEFAULTS = {
   sessionTtlMs: 30 * 60 * 1000,
   /** 推送去抖（毫秒） */
   debounceMs: 200,
-  /** 定期重推当前状态，防止桥接重启后状态漂移（毫秒） */
-  resyncMs: 60 * 1000,
+  /** 定期重推当前状态，防止桥接重启后状态漂移（毫秒）。15 秒是为了把盲窗压短 */
+  resyncMs: 15 * 1000,
   /** 关掉推送（只观察不发送，排障用） */
   dryRun: false,
   /** 排障：把每个 tool/call 的工具名回显到桥接的 /err（正常开着也无害，一次一行） */
@@ -106,6 +106,8 @@ export function apply(ctx, config) {
           set.add(d.callId);
           asks.set(id, set);
           setSession(id, 'asking', now);
+        } else {
+          touch(id, now);            // 有工具在跑 = 确实在干活
         }
         return;
       }
@@ -117,6 +119,8 @@ export function apply(ctx, config) {
         } else if (set && set.size > 0 && !callId) {
           set.clear();
           backToWork(id, now);
+        } else {
+          touch(id, now);
         }
         return;
       }
@@ -137,8 +141,21 @@ export function apply(ctx, config) {
       }
     }
     // 其他事件只用来刷新会话活跃时间，顺便把已经过期的状态收干净
+    touch(id, now);
+  }
+
+  /**
+   * 会话有动静了：已知就刷新活跃时间；未知就按"在干活"算。
+   *
+   * 为什么未知不能当成 idle：插件是在某一轮进行到一半时被装载/重载的，
+   * 它没见过那一轮的 turn/start，会话在它眼里就是"未知"，聚合会一直是 idle ——
+   * 表现就是「DSH 明明在干活，背屏上她却闲着」。一轮之内的事件（tool/call、
+   * assistant/message、step/*…）都说明有活在跑；这一轮真结束时有 turn/end 纠正。
+   */
+  function touch(id, now) {
     const cur = sessions.get(id);
-    if (cur) cur.at = now;
+    if (cur) { cur.at = now; return; }
+    setSession(id, 'working', now);
   }
 
   /** 等你答复的那件事解决了：整体状态回到 working（那一轮还没结束）。 */
@@ -230,6 +247,10 @@ export function apply(ctx, config) {
       if (ok) {
         lastPushed = state;
       } else {
+        // 推失败就忘掉"上次推过什么"：桥接（重新）起来之后它自己是 idle，
+        // 如果我们还记着旧状态、又因为"状态没变"去重，就会一直不推 ——
+        // 表现为桥接重启后最多 60 秒的静默失联。
+        lastPushed = null;
         // 桥接不在就只是没推，别刷屏
         const now = Date.now();
         if (now - lastErrorLog > 30000) {

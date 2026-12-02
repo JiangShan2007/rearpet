@@ -312,11 +312,13 @@
   }
   .state-done #pet img{filter:drop-shadow(0 0 8px rgba(255,225,150,.6));}
 
-  /* offline：灰掉、静止 */
+  /* offline：连不上电脑（USB 拔了 / adb reverse 丢了 / 桥接没起）。
+     灰掉、静止，并且照样显示气泡写"断线" —— 让"没连上"和"闲着"一眼分得开。 */
   .state-offline #squash{animation:none;}
   .state-offline #pet img{filter:grayscale(1) brightness(.62);opacity:.5;}
   .state-offline #shadow{animation:none;opacity:.18;}
-  .state-offline #bubble{display:none;}
+  .state-offline #bubble{background:rgba(28,32,42,.94);border-color:rgba(150,160,180,.55);color:#c9d4e6;}
+  .state-offline #bubble::after{background:rgba(28,32,42,.94);border-right-color:rgba(150,160,180,.5);}
 
   /* lost（链路断了→自主模式）：还能动，只是没精神 */
   .state-lost #pet img{filter:saturate(.75) brightness(.9);}
@@ -1302,7 +1304,10 @@ window.onerror = function(msg, src, line, col){
         if(!bridgeDown){
           bridgeDown = true;
           pollGap = 4000;          // 连不上就放慢重试，别每 0.8 秒空打一次
-          applyState('idle');      // 收不到状态了，别一直停在"干活中"
+          // 别装成 idle —— "断线"和"闲着"长得一模一样的话，用户根本分不清
+          // 是 DSH 没在干活，还是压根没连上电脑。
+          applyState('offline');
+          setStatus('断线');
         }
       })
       .then(function(){

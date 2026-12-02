@@ -167,6 +167,67 @@ let threw = false;
 try { emit('some/unknown-event', { x: 1 }, 's1'); } catch { threw = true; }
 check('未知事件类型不抛异常', !threw);
 
+// 7b) 中途装载：没见过 turn/start 的会话，收到轮内事件也必须算"在干活"
+{
+  disposeAll();
+  apply(ctx, {
+    bridge: `http://127.0.0.1:${PORT}`,
+    debounceMs: 20, resyncMs: 600000, doneHoldMs: 400, errorHoldMs: 400, sessionTtlMs: 600000,
+  });
+  pushed.length = 0;
+  emit('tool/call', { callId: 'z1', name: 'pwsh' }, 'fresh');
+  await sleep(200);
+  check('中途装载：未知会话的 tool/call 也算 working', last() === 'working', `pushed=${pushed.join(',')}`);
+  emit('turn/end', { reason: { kind: 'completed' } }, 'fresh');
+  await sleep(200);
+  check('那一轮结束时能正常收尾成 done', last() === 'done', `pushed=${pushed.join(',')}`);
+  disposeAll();
+}
+
+// 7c) 桥接重启后不能静默失联
+//     真实时序：桥接活着并收到过 working -> 桥接被重启（插件不知道）-> 期间状态变过、
+//     推送失败 -> 桥接新的实例是 idle。此时如果插件还记着"我推过 working 了"，
+//     下一次变成 working 就会被去重掉，桥接就一直停在 idle（最长 60 秒）。
+{
+  disposeAll();
+  const port2 = PORT + 137;
+  const got2 = [];
+  const server2 = createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/set') got2.push(u.searchParams.get('state'));
+    res.writeHead(200); res.end('ok');
+  });
+  await new Promise((r) => server2.listen(port2, '127.0.0.1', r));
+
+  apply(ctx, {
+    bridge: `http://127.0.0.1:${port2}`,
+    debounceMs: 20, resyncMs: 600000, doneHoldMs: 400, errorHoldMs: 400, sessionTtlMs: 600000,
+  });
+  emit('turn/start', {}, 's8');
+  await sleep(300);
+  check('桥接活着时收到 working', got2.includes('working'), `got=${got2.join(',')}`);
+
+  // 桥接被重启（老实例关掉；插件对此一无所知）
+  await new Promise((r) => server2.close(r));
+  emit('turn/end', { reason: { kind: 'completed' } }, 's8');   // -> done，推失败
+  await sleep(300);
+
+  // 新实例起来，默认 idle
+  const got3 = [];
+  const server3 = createServer((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    if (u.pathname === '/set') got3.push(u.searchParams.get('state'));
+    res.writeHead(200); res.end('ok');
+  });
+  await new Promise((r) => server3.listen(port2, '127.0.0.1', r));
+
+  emit('turn/start', {}, 's8');          // 回到 working —— 状态值等于重启前推过的那个
+  await sleep(400);
+  check('桥接重启后同样的状态也会重推（不静默失联）', got3.includes('working'), `got=${got3.join(',')}`);
+  server3.close();
+  disposeAll();
+}
+
 // 8) 卸载后不再推
 disposeAll();
 pushed.length = 0;

@@ -22,7 +22,8 @@ AI 的状态（干活 / 等待 / 完成 / 出错）变表情和动作。
 | 手机 | 2026-11-30 23:00 已连过（`d3d8e1d3`），APK 已装 v0.5.4+本次改动；USB 重插/手机重启后要重跑 `adb reverse` |
 | 桥接服务 | `node E:\rearpet-github\server\server.js` → 8080（交接时在跑，pid 会变） |
 | DSH 插件 | `dsh-plugin/rearpet-dsh-bridge`，已装进 desktop profile 并 active |
-| 看门狗 | 交接时**没在跑**，重启用 `daemon\autostart.ps1 -Install` 再 `wscript` 启动 |
+| 看门狗 | **已装进开机启动并在跑**（`daemon\autostart.ps1 -Install`）。它每 5 秒补 `adb reverse`、每分钟写 `tick N` 心跳，日志 `daemon\autorecover.log` |
+| 连线方式 | **只有 USB**：Wi-Fi 那条路在这个网络下不通（手机 58.212.138.x / 电脑 180.110.249.45，运营商级 NAT，ICMP 通但 TCP 8080 超时）。别浪费时间试 LAN |
 
 ## 已经做完的
 
@@ -175,7 +176,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\device-check.ps1 -Seco
 - **MIUI 禁止 App 直接启动到背屏**（result code 102），只能 `am display move-stack`
 - **`screencap -d 1` 无效**，要用 `dumpsys SurfaceFlinger --display-id` 里的 physical id
 - **手机重启后 `/data/local/tmp` 被清空**，daemon 会消失（靠看门狗恢复）
-- **`paused` 标记残留会让看门狗永久失效**，且完全无提示；`install.ps1` 现在会复核
+- **`paused` 标记残留会让看门狗永久失效**，且**完全无提示**；`install.ps1` 现在会复核。
+  2026-12-02 又踩了一次，修法见下：隧道恢复已经挪到 paused 检查之前，paused 期间也会每分钟打一行日志
+- **`adb reverse` 会在 USB 重插/手机重启后消失**，页面于是连不上桥接。
+  现在看门狗每 5 秒补一次；页面连不上时进 `offline`（灰掉 + 气泡写「断线」），
+  不再伪装成 `idle` —— 「没连上」和「没事干」必须一眼分得开
+- **断线时不要拿「画面没变化」当证据**：先看 `daemon\autorecover.log` 有没有 `tick N`，
+  再看 `adb reverse --list`，最后才怀疑页面
 - **启动项 `.vbs` 写的是绝对路径**，从旧目录注册过就一直跑旧脚本，`autostart.ps1 -Status` 可查
 - **adb reverse 在 App 重启后仍有效**，但 USB 重插/手机重启要重设
 
