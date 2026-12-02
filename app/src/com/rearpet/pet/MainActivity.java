@@ -813,6 +813,23 @@ public class MainActivity extends Activity {
     protected void onDestroy() {
         ui.removeCallbacksAndMessages(null);
         try { unregisterReceiver(rx); } catch (Exception ignored) { }
+        // 必须自己拆 WebView：页面里有 0.8 秒一次的轮询、心跳 setInterval、
+        // 视频解码，Activity 销毁后它们会继续跑（还反向持有已销毁的 Activity）。
+        // 以前就是这么漏的 —— 多次进出后会有好几份页面同时打同一个桥接。
+        try {
+            if (web != null) {
+                web.loadUrl("about:blank");   // 先停掉页面脚本
+                web.destroy();
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "web.destroy failed", t);
+        } finally {
+            web = null;
+        }
+        // 本地资源服务是静态单例，端口不会自己释放
+        try { LocalAssets.stop(); } catch (Throwable t) {
+            Log.w(TAG, "LocalAssets.stop failed", t);
+        }
         super.onDestroy();
     }
 }

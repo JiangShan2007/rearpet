@@ -42,6 +42,16 @@ public class LocalAssets {
         this.root = root;
     }
 
+    /**
+     * 停服务并把端口还回去。Activity 销毁时必须调 —— 否则这个静态单例会一直
+     * 占着 809x，下一个 Activity 实例起服务时会顺延到下一个端口，越积越多。
+     */
+    public static void stop() {
+        running = false;
+        try { if (server != null) server.close(); } catch (IOException ignored) { }
+        server = null;
+    }
+
     /** 同步绑定端口并起后台线程；返回是否成功 */
     public boolean start() {
         if (running) return true;

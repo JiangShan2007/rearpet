@@ -977,6 +977,9 @@ window.onerror = function(msg, src, line, col){
     console.log('[poke] src=' + source + ' cur=' + cur + ' workOn=' + workOn
       + ' pokeBusy=' + pokeBusy + ' view=' + curView);
     if(cur === 'offline') return;          // 灰掉了，不理你
+    // 正在走路被戳：先把走路收掉。否则走路帧和反应层会同时可见（"两个人"），
+    // 而且位移过渡还在跑，看起来像被拖着走。
+    if (walking) stopWalk();
 
     var now = Date.now();
     pokeTimes = pokeTimes.filter(function(t){ return now - t < 2200; });
@@ -1406,21 +1409,27 @@ window.onerror = function(msg, src, line, col){
         if(gen !== pollGen) return;          // 这一轮已经被判死、新的已经在跑
         lastOkAt = Date.now();               // 心跳：这一轮往返成功
         if(bridgeDown){ bridgeDown = false; pollGap = 800; }
-        applyState(j.state || 'idle');
-        if(j.pokeAt && j.pokeAt !== lastPoke){
-          lastPoke = j.pokeAt;
-          try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
-          if(Date.now() > suppressUntil) poke('remote');
-        }
-        // 服务端下发的调试指令（免去 adb 传参的引号麻烦）
-        if(j.cmd && j.cmd.id !== lastCmdId){
-          lastCmdId = j.cmd.id;
-          try { eval(j.cmd.js); }
-          catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
-          // 回执：服务端收到后清掉这条指令。不然页面每次 reload（僵死重载、
-          // RELOAD 广播、重进背屏）都会把最后一条历史指令再执行一遍，
-          // 遇到 location.reload 那种还成了刷新循环。
-          finally { bridgeGet('/cmdack?id=' + j.cmd.id, 3000).catch(function(){}); }
+        // 处理逻辑单独 try/catch：这一层的异常如果冒到下面的 .catch 里，
+        // 会被当成"网络失败"，页面切 offline 显示"断线" —— 明明桥接好好的。
+        try {
+          applyState(j.state || 'idle');
+          if(j.pokeAt && j.pokeAt !== lastPoke){
+            lastPoke = j.pokeAt;
+            try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
+            if(Date.now() > suppressUntil) poke('remote');
+          }
+          // 服务端下发的调试指令（免去 adb 传参的引号麻烦）
+          if(j.cmd && j.cmd.id !== lastCmdId){
+            lastCmdId = j.cmd.id;
+            try { eval(j.cmd.js); }
+            catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
+            // 回执：服务端收到后清掉这条指令。不然页面每次 reload（僵死重载、
+            // RELOAD 广播、重进背屏）都会把最后一条历史指令再执行一遍，
+            // 遇到 location.reload 那种还成了刷新循环。
+            finally { bridgeGet('/cmdack?id=' + j.cmd.id, 3000).catch(function(){}); }
+          }
+        } catch(e){
+          console.log('[poll] handler error: ' + (e && e.message ? e.message : e));
         }
       })
       .catch(function(){

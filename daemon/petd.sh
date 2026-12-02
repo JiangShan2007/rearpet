@@ -70,14 +70,21 @@ setmode() {
     echo "$1" > "$MODE"
 }
 
-# 冷却：同一种动作 1 秒内只做一次（一次滑动会报很多帧）
+# 冷却：同一种动作 N 秒内只做一次（一次滑动会报很多帧）
+#
+# 注意：不同来源的冷却必须用不同的时间戳文件。以前手势和回收共用一个
+# $LASTF，结果是——刚因为"官方把宠物压下去"做过一次回收，用户随手双指
+# 上滑会被回收的冷却窗口吞掉（手势看着没反应）；反过来也一样。
+# 第二个参数（可选）指定冷却类别，默认 1 = 手势。
 cool() {
-    last=$(cat "$LASTF" 2>/dev/null || echo 0)
+    f="$LASTF"
+    [ -n "$2" ] && [ "$2" = "reclaim" ] && f="$LASTF.reclaim"
+    last=$(cat "$f" 2>/dev/null || echo 0)
     now=$(date +%s)
     if [ $((now - last)) -lt "$1" ]; then
         return 1
     fi
-    echo "$now" > "$LASTF"
+    echo "$now" > "$f"
     return 0
 }
 
@@ -231,7 +238,7 @@ reclaim() {
     if [ "$(getmode)" = "official" ]; then
         return
     fi
-    if ! cool 2; then
+    if ! cool 2 reclaim; then
         return
     fi
     # 同 30 秒内连续被抢 6 次以上，说明官方在反复抢，先退让一会儿，
@@ -339,6 +346,7 @@ verify_loop() {
             esac
         fi
         echo 0 > "$CNTF"
+        rotate_log          # 常驻进程不能只在启动时轮转，否则几周就是几十 MB
         sleep 15
     done
 }
@@ -438,6 +446,7 @@ if [ "$1" = "--kill" ]; then
         kill -9 "$p" 2>/dev/null
     done
     rm -f "$PIDF" "$KIDS"
+    rm -rf "$LOCKD" 2>/dev/null
     # 记一个「用户主动停了」的标记，让 PC 端的 autorecover 别把它又拉起来。
     # install.ps1 部署完成后会删掉这个文件。
     echo "$(date +%s)" > "$PAUSEF" 2>/dev/null
@@ -452,15 +461,34 @@ if [ -f "$PIDF" ]; then
         exit 0
     fi
 fi
+
+# 单实例闸门：上面「读 pid → 判断 → 写 pid」不是原子的，两个启动并发时
+# 会同时通过（日志里每条 rec 出现两遍就是这么来的）。mkdir 是原子的，
+# 用它当锁；持锁进程已死就把锁抢过来。
+LOCKD=/data/local/tmp/petd.lockdir
+for i in 1 2 3; do
+    if mkdir "$LOCKD" 2>/dev/null; then
+        echo $$ > "$LOCKD/pid"
+        break
+    fi
+    holder=$(cat "$LOCKD/pid" 2>/dev/null)
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+        echo "petd 已在运行 (lock pid=$holder)"
+        exit 0
+    fi
+    rm -rf "$LOCKD" 2>/dev/null
+done
 echo $$ > "$PIDF"
 
 # 日志超过 256KB 就重开
-if [ -f "$LOGF" ]; then
+rotate_log() {
+    [ -f "$LOGF" ] || return 0
     sz=$(wc -c < "$LOGF" 2>/dev/null || echo 0)
     if [ "$sz" -gt 262144 ]; then
-        mv -f "$LOGF" "$LOGF.old"
+        mv -f "$LOGF" "$LOGF.old" 2>/dev/null
     fi
-fi
+}
+rotate_log
 
 # 起步默认「我要看宠物」。之后由手势切换。
 setmode pet

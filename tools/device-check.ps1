@@ -34,6 +34,17 @@ $tmp = Join-Path $root ".tmp"
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
 $fails = 0
+
+# Only kill what is actually our bridge: node.exe running server.js.
+function Test-IsOurBridge {
+    param([int]$ProcessId)
+    try {
+        $p = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $ProcessId) -ErrorAction Stop
+        if (-not $p) { return $false }
+        if ($p.Name -notmatch '^node(\.exe)?$') { return $false }
+        return ($p.CommandLine -match 'server\.js')
+    } catch { return $false }
+}
 function Ok($m)   { Write-Host ("PASS  " + $m) }
 function Bad($m)  { Write-Host ("FAIL  " + $m); $script:fails++ }
 function Info($m) { Write-Host ("      " + $m) }
@@ -131,6 +142,11 @@ if (-not $SkipBridgeTest) {
         Select-Object -First 1
     if (-not $node) {
         Bad "no process listening on 8080"
+    } elseif (-not (Test-IsOurBridge $node)) {
+        # 8080 might be held by an unrelated program. This used to call
+        # Stop-Process unconditionally, i.e. the acceptance script could kill
+        # something the user cares about.
+        Bad ("port 8080 is held by pid " + $node + ", which is not our bridge - skipped the kill test")
     } else {
         Info ("bridge pid " + $node + " -> stopping")
         Stop-Process -Id $node -Force -ErrorAction SilentlyContinue
