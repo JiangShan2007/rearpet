@@ -76,7 +76,10 @@
      但浏览器对"带 alpha 的视频"支持不一致（实测用 WebM+alpha 还是黑底），
      所以自己用 canvas 实时键控：把视频画进离屏 canvas，按亮度置 alpha。
      这样任何渲染器上都只有她，没有背景，跟着手平移也不会出现方块。 */
-  #vFlail{position:absolute;left:0;top:0;width:300px;height:360px;z-index:3;
+  /* 拖动时的"手脚扑腾"：尺寸必须和立绘一样（立绘是 143.5x122 的框）。
+     素材里她占满 300x360，所以把 canvas 缩到 118x142 显示，她就和平时一样大。
+     位置由 applyPos 按锚点算（跟手）。 */
+  #vFlail{position:absolute;left:0;top:0;width:118px;height:142px;z-index:3;
     opacity:0;pointer-events:none;transition:opacity .1s linear;}
   #vFlail.on{opacity:1;}
   #vLiftSrc{position:absolute;left:-9999px;top:0;width:1px;height:1px;
@@ -1095,12 +1098,14 @@ var stage    = document.getElementById('stage');
     // 扑腾素材在舞台顶层（必须：放进带 transform 的容器里，mix-blend-mode 就会
     // 和容器内部的透明底混合，黑底会直接露出来变成一块黑方块）。所以它的位置
     // 得手动跟立绘锚点对齐：横向居中于锚点，脚踩在锚点的地面上。
+    // 素材里她只占画面下方约 91%（上面是头发余量），所以按这个比例贴脚。
     if (vFlail) {
       var W = window.innerWidth, H = window.innerHeight;
       var ax = W * 0.6515 + pos.x;         // 锚点 x
       var ay = H - H * 0.22 + pos.y;       // 锚点 y（脚底）
-      vFlail.style.transform = 'translate(' + (ax - 150).toFixed(1) + 'px,'
-        + (ay - 360).toFixed(1) + 'px)';
+      var FW = 118, FH = 142, FEET = 0.915;   // 显示尺寸 / 她脚底在素材里的位置
+      vFlail.style.transform = 'translate(' + (ax - FW / 2).toFixed(1) + 'px,'
+        + (ay - FH * FEET).toFixed(1) + 'px)';
     }
   }
 
@@ -1467,7 +1472,7 @@ var stage    = document.getElementById('stage');
      她自己漫游、眨眼、被戳也会反应，只是收不到 agent 状态。
      连回来会在下一次成功时自动恢复，不需要重启页面。 */
   var bridgeDown = false;
-  var pollGap = 800;
+  var pollGap = 500;        // 状态要跟得上：0.5 秒一轮（实测端到端 <0.6s，请求量仍很小）
   var lastOkAt = Date.now();      // 最后一次成功往返的时间（心跳自愈用，定义在 poll 之前）
   var polling = false;            // 防重入：native 每秒会来踢一脚，别并发打请求
   var pollGen = 0;                // 第几轮请求；旧的那一轮回来时直接丢掉
@@ -1521,7 +1526,7 @@ var stage    = document.getElementById('stage');
       .then(function(j){
         if(gen !== pollGen) return;          // 这一轮已经被判死、新的已经在跑
         lastOkAt = Date.now();               // 心跳：这一轮往返成功
-        if(bridgeDown){ bridgeDown = false; pollGap = 800; }
+        if(bridgeDown){ bridgeDown = false; pollGap = 500; }
         // 处理逻辑单独 try/catch：这一层的异常如果冒到下面的 .catch 里，
         // 会被当成"网络失败"，页面切 offline 显示"断线" —— 明明桥接好好的。
         try {
@@ -1549,7 +1554,7 @@ var stage    = document.getElementById('stage');
         if(gen !== pollGen) return;
         if(!bridgeDown){
           bridgeDown = true;
-          pollGap = 4000;          // 连不上就放慢重试，别每 0.8 秒空打一次
+          pollGap = 4000;          // 连不上就放慢重试，别每 0.5 秒空打一次
           // 断线不再改画面：以前会把她灰掉、气泡写"断线"，用户觉得丑。
           // 现在连不上就保持当前样子继续玩，只是不再有状态更新。
           console.log('[poll] bridge down - keep current look');

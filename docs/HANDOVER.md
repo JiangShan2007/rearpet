@@ -85,9 +85,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\device-check.ps1 -Seco
 `server/server.js` 原来那行注释（"M3 会由 DSH 插件推送真实状态"）已经落地了：
 
 - 插件在 **`E:\rearpet-github\dsh-plugin\rearpet-dsh-bridge\`**（仓库里，单一来源）
-- 已装进 **desktop profile**（`include:rearpet-dsh-bridge`，active）。改这个插件后要
-  **停用再启用**一次（`plugin_manager set_plugin`）才会加载新代码；换路径要
-  `remove_bundle` + `install_bundle`
+- **必须同时做两件事才算装上**（踩过：只做第一件时宠物完全没状态）：
+  1. 装成依赖：`~/.dsh/profiles/desktop/package.json` 的 `dependencies` 里有
+     `"rearpet-dsh-bridge": "link:E:/rearpet-github/dsh-plugin/rearpet-dsh-bridge"`
+  2. **把它加进同一个文件的 `dsh.profile.bundles` 数组**。只装依赖、不进 bundles，
+     DSH 根本不会加载它 —— 表现是宠物永远不动、状态全是旧的（bridge 的 /status
+     被人手动 set 过什么就一直是什么）。加进 bundles 后 DSH 会热加载（plugin
+     manager 列表里会多出 `include:rearpet-dsh-bridge`，`fiberPhase: active`），
+     不用重启。
+- 怎么确认它活着：`curl /set?state=idle` 手动改掉，等 15 秒内的 resync 或下一次
+  会话事件，状态应该被顶回真实值（实测 9 秒）。一直是 idle 就是插件没加载。
+- 改这个插件后要 **停用再启用**一次（`plugin_manager set_plugin`）才会加载新代码；
+  换路径要 `remove_bundle` + `install_bundle`
 - 它订阅 `session/event`（只读）。**事件形状是 `{type, seq, time, data:{...}}`，载荷在 `data` 里**
   —— 踩过：读顶层字段全是 `undefined`，只有 `turn/end` 靠兜底看着正常
 - 映射（完整表在 README「状态从哪来」）：`turn/start→working`、
