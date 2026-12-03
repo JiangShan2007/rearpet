@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <!--
   rearpet - 小米背屏宠物
 
@@ -211,7 +211,7 @@
     32%{rotate:-3deg;}
     68%{rotate:2.4deg;}
   }
-  .state-offline .view.head{animation:none;}
+  .state-offline .view.head{animation:none;}   /* 保留：断线态已不启用，仅防老数据 */
   #petwrap.walking .view.head{animation:headWalk .5s ease-in-out infinite;}
   @keyframes headWalk{
     0%,100%{rotate:0deg;}
@@ -334,13 +334,8 @@
   }
   .state-done #pet img{filter:drop-shadow(0 0 8px rgba(255,225,150,.6));}
 
-  /* offline：连不上电脑（USB 拔了 / adb reverse 丢了 / 桥接没起）。
-     灰掉、静止，并且照样显示气泡写"断线" —— 让"没连上"和"闲着"一眼分得开。 */
-  .state-offline #squash{animation:none;}
-  .state-offline #pet img{filter:grayscale(1) brightness(.62);opacity:.5;}
-  .state-offline #shadow{animation:none;opacity:.18;}
-  .state-offline #bubble{background:rgba(28,32,42,.94);border-color:rgba(150,160,180,.55);color:#c9d4e6;}
-  .state-offline #bubble::after{background:rgba(28,32,42,.94);border-right-color:rgba(150,160,180,.5);}
+  /* offline 那一套（灰掉 + "断线"气泡）已经去掉：连不上电脑时就保持当前画面，
+     不再把她灰掉，也不再专门写"断线"。 */
 
   /* lost（链路断了→自主模式）：还能动，只是没精神 */
   .state-lost #pet img{filter:saturate(.75) brightness(.9);}
@@ -988,7 +983,7 @@ window.onerror = function(msg, src, line, col){
   function poke(source){
     console.log('[poke] src=' + source + ' cur=' + cur + ' workOn=' + workOn
       + ' pokeBusy=' + pokeBusy + ' view=' + curView);
-    if(cur === 'offline') return;          // 灰掉了，不理你
+    if(cur === 'offline') return;          // 旧版本才有这个状态，留着防御
     // 正在走路被戳：先把走路收掉。否则走路帧和反应层会同时可见（"两个人"），
     // 而且位移过渡还在跑，看起来像被拖着走。
     if (walking) stopWalk();
@@ -1101,20 +1096,17 @@ window.onerror = function(msg, src, line, col){
     pos.y = Math.min(maxY, Math.max(minY, pos.y));
   }
 
-  /* ---------- 被拎起来：整帧换成"悬空"素材 ----------
-     素材里她比立绘大 31%，且只有她自己是干净的（背景是渐变+柔光，抠不干净）。
-     所以这是一个"镜头推近"的悬空姿态：整帧铺满舞台，只跟着手上下走，
-     横向不跟（跟了就会露出方框边）。松手回到立绘和原来的位置。 */
+  /* ---------- 拖动时：换成"手脚扑腾"那段（vid/lift.mp4） ----------
+     素材是整帧的（她在画面中间扑腾），背景和舞台同色，用 screen 融掉底。
+     一提手开始拖就播，松手收回、落回手指停下的位置。
+     它不跟手：素材正好铺满舞台，一平移边上就露出下面那层（踩过）。 */
   var vLift = document.getElementById('vLift');
   var liftOn = false;
-  var liftTimer = 0;
-  var LIFT_AT = -26;          // 往上拖超过这么多 px 才算"拎起来"（小幅度挪动不触发）
-  var LIFT_DELAY = 220;       // 拖起来后停一下才换姿态，避免快速拖动时闪
+  var LIFT_MOVE = 14;         // 移动超过这么多 px 才算"拖"（比点击判定的 12px 大一点，互不重叠）
 
   function updateLiftPos(){
     if (!liftOn || !vLift) return;
-    // 不跟手：素材正好铺满舞台，任何平移都会在边上露出下面那层。
-    // 换姿态本身已经表达了"被拎起来"，横向位置由松手后的落点决定。
+    // 不跟手，见上面注释
     vLift.style.transform = '';
   }
 
@@ -1126,31 +1118,21 @@ window.onerror = function(msg, src, line, col){
       wrap.classList.add('lifting');
       vLift.classList.add('on');
       updateLiftPos();
+      try { vLift.currentTime = 0; } catch (e) { }   // 每次开拖都从第一帧扑腾
       var p = vLift.play();
       if (p && p.catch) p.catch(function(){});
-      console.log('[lift] on');
+      console.log('[drag-flail] on');
     } else {
       vLift.classList.remove('on');
       try { vLift.pause(); } catch (e) { }
       wrap.classList.remove('lifting');
-      console.log('[lift] off');
+      console.log('[drag-flail] off');
     }
   }
 
-  /** 拖到一半：够高就先排上换姿态，够低就立刻换回来。 */
+  /** 拖动中调用：移动够了就换成扑腾素材。 */
   function liftFromDrag(){
-    if (pos.y < LIFT_AT) {
-      if (!liftOn && !liftTimer) {
-        liftTimer = setTimeout(function(){
-          liftTimer = 0;
-          if (drag) setLift(true);   // 还按着才换，已经松手就算了
-        }, LIFT_DELAY);
-      }
-    } else {
-      clearTimeout(liftTimer);
-      liftTimer = 0;
-      setLift(false);
-    }
+    if (drag && drag.moved >= LIFT_MOVE) setLift(true);
   }
 
   /* ---------- 待机：整帧站立循环 ----------
@@ -1207,9 +1189,7 @@ window.onerror = function(msg, src, line, col){
       + ' dt=' + (Date.now() - drag.t) + 'ms -> tap=' + isTap);
     drag = null;
     wrap.classList.remove('dragging');
-    setLift(false);         // 松手先收回"悬空"素材，再让她落回地面
-    clearTimeout(liftTimer);
-    liftTimer = 0;
+    setLift(false);         // 松手收回"扑腾"素材，再让她落回地面
     setView(frontView());   // idle 时该回 idle 图层，硬切 'front' 会把 idle 层彻底关掉
 
     // 松手落回地面（只记住水平位置）
@@ -1501,10 +1481,9 @@ window.onerror = function(msg, src, line, col){
         if(!bridgeDown){
           bridgeDown = true;
           pollGap = 4000;          // 连不上就放慢重试，别每 0.8 秒空打一次
-          // 别装成 idle —— "断线"和"闲着"长得一模一样的话，用户根本分不清
-          // 是 DSH 没在干活，还是压根没连上电脑。
-          applyState('offline');
-          setStatus('断线');
+          // 断线不再改画面：以前会把她灰掉、气泡写"断线"，用户觉得丑。
+          // 现在连不上就保持当前样子继续玩，只是不再有状态更新。
+          console.log('[poll] bridge down - keep current look');
         }
       })
       .then(function(){
@@ -1616,3 +1595,4 @@ window.onerror = function(msg, src, line, col){
 </script>
 </body>
 </html>
+
