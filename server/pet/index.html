@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <!--
   rearpet - 小米背屏宠物
 
@@ -76,11 +76,17 @@
      但浏览器对"带 alpha 的视频"支持不一致（实测用 WebM+alpha 还是黑底），
      所以自己用 canvas 实时键控：把视频画进离屏 canvas，按亮度置 alpha。
      这样任何渲染器上都只有她，没有背景，跟着手平移也不会出现方块。 */
-  #vFlail{position:absolute;left:0;top:0;width:300px;height:360px;
+  #vFlail{position:absolute;left:0;top:0;width:300px;height:360px;z-index:3;
     opacity:0;pointer-events:none;transition:opacity .1s linear;}
   #vFlail.on{opacity:1;}
   #vLiftSrc{position:absolute;left:-9999px;top:0;width:1px;height:1px;
     opacity:0;pointer-events:none;}
+  /* 拖动时台上只留"扑腾的她"：整帧场景（干活 / 待机视频）要让位，
+     否则会同时看到两个她。 */
+  #stage.flailing #vIdleVid,
+  #stage.flailing #vWorkIntro,
+  #stage.flailing #vWorkLoop,
+  #stage.flailing #vWorkPoke{opacity:0 !important;}
   /* 扑腾时只藏立绘，别的（气泡、命中区）照旧 */
   #petwrap.flailing #pet img,
   #petwrap.flailing #pet svg,
@@ -528,6 +534,7 @@ window.onerror = function(msg, src, line, col){
   var bubble   = document.getElementById('bubble');
   var sparkles = document.getElementById('sparkles');
   var wrap     = document.getElementById('petwrap');
+var stage    = document.getElementById('stage');
   var hit      = document.getElementById('hit');
   var views    = {
     front: [document.getElementById('vFront'), document.getElementById('hFront')],
@@ -1174,6 +1181,7 @@ window.onerror = function(msg, src, line, col){
     if (!vLiftSrc || !vFlail) return;
     if (on) {
       wrap.classList.add('flailing');      // 只藏立绘，锚点位移照旧（跟手）
+      stage.classList.add('flailing');     // 整帧场景（干活/待机视频）同时让位
       vFlail.classList.add('on');
       try { vLiftSrc.currentTime = 0; } catch (e) { }   // 每次开拖都从第一帧扑腾
       var p = vLiftSrc.play();
@@ -1187,6 +1195,7 @@ window.onerror = function(msg, src, line, col){
       flailRaf = 0;
       try { vLiftSrc.pause(); } catch (e) { }
       wrap.classList.remove('flailing');
+      stage.classList.remove('flailing');
       console.log('[drag-flail] off');
     }
   }
@@ -1651,6 +1660,16 @@ window.onerror = function(msg, src, line, col){
       console.log('ASSETS href=' + location.href + ' | ' + parts.join(' | '));
     } catch(e){ console.log('ASSETS check failed ' + e); }
   }, 1500);
+
+  /* 排障/验收钩子：整个脚本包在 IIFE 里，外部（CDP、adb eval）拿不到内部函数。
+     把状态机和一个只读快照挂到 window 上，tools 里的验收脚本靠它逐状态断言。 */
+  window.__setState = applyState;
+  window.__state = function(){
+    return {
+      cur: cur, workOn: workOn, flailing: liftOn, idleVideo: idleVideoOn,
+      dragging: !!drag, pos: { x: Math.round(pos.x), y: Math.round(pos.y) }
+    };
+  };
 })();
 </script>
 </body>
