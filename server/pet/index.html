@@ -72,19 +72,19 @@
     z-index:2;object-fit:cover;opacity:0;pointer-events:none;transition:opacity .2s linear;}
   #vWorkIntro.on,#vWorkLoop.on,#vWorkPoke.on{opacity:1;}
 
-  /* 被拎起来（往上拖）：整帧换成"悬空"那段素材。
-     它自带和舞台同色的背景与地面线。素材里她比立绘大 31%，而我们只能整帧铺满
-     （否则平移/缩小都会露出一块方框边），所以这里干脆做成一个"镜头推近"的悬空
-     姿态：不缩、不横移，只跟着手上下走。松手回到立绘。 */
-  #vLift{position:absolute;left:0;top:0;width:100%;height:100%;z-index:3;
-    object-fit:cover;opacity:0;pointer-events:none;mix-blend-mode:screen;
-    transition:opacity .12s linear;}
-  #vLift.on{opacity:1;animation:liftIn .28s cubic-bezier(.3,.9,.4,1);}
-  @keyframes liftIn{
-    from{transform:scale(1.05);}
-    to{transform:scale(1);}
-  }
-  #petwrap.lifting{opacity:0;}
+  /* 拖动时的手脚扑腾：素材已经把背景减成纯黑（tools/matting_sprite.py），
+     但浏览器对"带 alpha 的视频"支持不一致（实测用 WebM+alpha 还是黑底），
+     所以自己用 canvas 实时键控：把视频画进离屏 canvas，按亮度置 alpha。
+     这样任何渲染器上都只有她，没有背景，跟着手平移也不会出现方块。 */
+  #vFlail{position:absolute;left:0;top:0;width:300px;height:360px;
+    opacity:0;pointer-events:none;transition:opacity .1s linear;}
+  #vFlail.on{opacity:1;}
+  #vLiftSrc{position:absolute;left:-9999px;top:0;width:1px;height:1px;
+    opacity:0;pointer-events:none;}
+  /* 扑腾时只藏立绘，别的（气泡、命中区）照旧 */
+  #petwrap.flailing #pet img,
+  #petwrap.flailing #pet svg,
+  #petwrap.flailing #shadow{opacity:0;}
 
   /* 待机：整帧站立循环。和 vLift 同一套做法（铺满 + screen 融底），
      只是它在最底层：有活干 / 被拎起来时让位。 */
@@ -457,10 +457,13 @@
   <video id="vWorkLoop"  src="vid/work_loop.mp4"  muted playsinline preload="auto" loop></video>
   <!-- 干活时戳一下的反应：她抬头看你。独立一段，播完回到打字循环。 -->
   <video id="vWorkPoke"  src="vid/work_poke.mp4"  muted playsinline preload="auto"></video>
-  <!-- 被拎起来（往上拖）：悬空晃。循环播放，松手就收回。 -->
-  <video id="vLift"      src="vid/lift.mp4"      muted playsinline preload="auto" loop></video>
   <!-- 待机：整帧的站立循环（比精灵图大、也更自然）。戳/拖时临时切回立绘。 -->
   <video id="vIdleVid"   src="vid/idle.mp4"      muted playsinline preload="auto" loop></video>
+  <!-- 拖动时的手脚扑腾：放在舞台顶层（不能在 petwrap 里，见 applyPos 的注释），
+       位置由 applyPos 跟着锚点算。 -->
+  <!-- 拖动时的手脚扑腾：源视频（已抠成黑底）+ 一个 canvas 实时键控 -->
+  <video id="vLiftSrc"   src="vid/lift.mp4"      muted playsinline preload="auto" loop></video>
+  <canvas id="vFlail" width="300" height="360"></canvas>
 
   <div id="petwrap" class="state-idle">
     <div id="shadow"></div>
@@ -1082,6 +1085,16 @@ window.onerror = function(msg, src, line, col){
 
   function applyPos(){
     wrap.style.transform = 'translate(' + pos.x.toFixed(1) + 'px,' + pos.y.toFixed(1) + 'px)';
+    // 扑腾素材在舞台顶层（必须：放进带 transform 的容器里，mix-blend-mode 就会
+    // 和容器内部的透明底混合，黑底会直接露出来变成一块黑方块）。所以它的位置
+    // 得手动跟立绘锚点对齐：横向居中于锚点，脚踩在锚点的地面上。
+    if (vFlail) {
+      var W = window.innerWidth, H = window.innerHeight;
+      var ax = W * 0.6515 + pos.x;         // 锚点 x
+      var ay = H - H * 0.22 + pos.y;       // 锚点 y（脚底）
+      vFlail.style.transform = 'translate(' + (ax - 150).toFixed(1) + 'px,'
+        + (ay - 360).toFixed(1) + 'px)';
+    }
   }
 
   function clampPos(){
@@ -1096,36 +1109,84 @@ window.onerror = function(msg, src, line, col){
     pos.y = Math.min(maxY, Math.max(minY, pos.y));
   }
 
-  /* ---------- 拖动时：换成"手脚扑腾"那段（vid/lift.mp4） ----------
-     素材是整帧的（她在画面中间扑腾），背景和舞台同色，用 screen 融掉底。
-     一提手开始拖就播，松手收回、落回手指停下的位置。
-     它不跟手：素材正好铺满舞台，一平移边上就露出下面那层（踩过）。 */
-  var vLift = document.getElementById('vLift');
+  /* ---------- 拖动时：换成"手脚扑腾"那段 ----------
+     素材是原片裁出来的她本人，背景已经减成纯黑。浏览器对"带 alpha 的视频"
+     支持不一致（VP8/VP9 alpha 实测都没生效），所以这里用 canvas 自己键控：
+     每帧把视频画进离屏 canvas，按亮度算 alpha 写回 —— 只留下她，背景全透明。
+     因为画面挂在 petwrap 外面（stage 层），位置由 applyPos 跟着锚点算，所以跟手。 */
+  var vLiftSrc = document.getElementById('vLiftSrc');
+  var vFlail   = document.getElementById('vFlail');
+  var flailCtx = vFlail ? vFlail.getContext('2d', { willReadFrequently: true }) : null;
+  var flailBuf = null;        // 离屏 canvas（原尺寸画一帧，再逐像素置 alpha）
+  var flailBufCtx = null;
+  var flailRaf = 0;
   var liftOn = false;
   var LIFT_MOVE = 14;         // 移动超过这么多 px 才算"拖"（比点击判定的 12px 大一点，互不重叠）
 
-  function updateLiftPos(){
-    if (!liftOn || !vLift) return;
-    // 不跟手，见上面注释
-    vLift.style.transform = '';
+  /** 把当前视频帧键控后画到可见 canvas 上。
+   *  素材是原色视频 + 一张拟合好的背景图：每像素和背景比，差得多的算她，
+   *  差得少的算背景（alpha=0）。这样她的颜色完全不掉，背景彻底透明。 */
+  function flailFrame(){
+    if (!liftOn || !vLiftSrc || !vFlail || !flailCtx) return;
+    var w = vFlail.width, h = vFlail.height;
+    if (!flailBuf) {
+      flailBuf = document.createElement('canvas');
+      flailBuf.width = w; flailBuf.height = h;
+      flailBufCtx = flailBuf.getContext('2d', { willReadFrequently: true });
+    }
+    flailBufCtx.drawImage(vLiftSrc, 0, 0, w, h);
+    var img;
+    try { img = flailBufCtx.getImageData(0, 0, w, h); } catch (e) { return; }
+    var d = img.data, bg = flailBgData;
+    for (var i = 0; i < d.length; i += 4) {
+      var dr = d[i] - bg[i], dg = d[i + 1] - bg[i + 1], db = d[i + 2] - bg[i + 2];
+      var m = (dr < 0 ? -dr : dr);
+      var g2 = (dg < 0 ? -dg : dg); if (g2 > m) m = g2;
+      var b2 = (db < 0 ? -db : db); if (b2 > m) m = b2;
+      // 背景是拟合出来的，和真实像素总差几个色阶；门槛给高一点，
+      // 否则半透明残留会在她周围亮出一圈方框。
+      d[i + 3] = m <= 18 ? 0 : (m >= 50 ? 255 : (m - 18) * 8.0);
+    }
+    flailCtx.putImageData(img, 0, 0);
+    flailRaf = requestAnimationFrame(flailFrame);
   }
+
+  /** 背景图（和视频同尺寸）读进内存，逐像素比对用。 */
+  var flailBgData = null;
+  function loadFlailBg(){
+    var im = new Image();
+    im.onload = function(){
+      var c = document.createElement('canvas');
+      c.width = 300; c.height = 360;
+      var cx = c.getContext('2d', { willReadFrequently: true });
+      cx.drawImage(im, 0, 0, 300, 360);
+      flailBgData = cx.getImageData(0, 0, 300, 360).data;
+      console.log('[drag-flail] background plate ready');
+    };
+    im.onerror = function(){ console.log('[drag-flail] background plate missing'); };
+    im.src = 'vid/lift-bg.png';
+  }
+  loadFlailBg();
 
   function setLift(on){
     if (on === liftOn) return;
     liftOn = on;
-    if (!vLift) return;
+    if (!vLiftSrc || !vFlail) return;
     if (on) {
-      wrap.classList.add('lifting');
-      vLift.classList.add('on');
-      updateLiftPos();
-      try { vLift.currentTime = 0; } catch (e) { }   // 每次开拖都从第一帧扑腾
-      var p = vLift.play();
+      wrap.classList.add('flailing');      // 只藏立绘，锚点位移照旧（跟手）
+      vFlail.classList.add('on');
+      try { vLiftSrc.currentTime = 0; } catch (e) { }   // 每次开拖都从第一帧扑腾
+      var p = vLiftSrc.play();
       if (p && p.catch) p.catch(function(){});
+      cancelAnimationFrame(flailRaf);
+      flailRaf = requestAnimationFrame(flailFrame);
       console.log('[drag-flail] on');
     } else {
-      vLift.classList.remove('on');
-      try { vLift.pause(); } catch (e) { }
-      wrap.classList.remove('lifting');
+      vFlail.classList.remove('on');
+      cancelAnimationFrame(flailRaf);
+      flailRaf = 0;
+      try { vLiftSrc.pause(); } catch (e) { }
+      wrap.classList.remove('flailing');
       console.log('[drag-flail] off');
     }
   }
@@ -1241,9 +1302,8 @@ window.onerror = function(msg, src, line, col){
       setView('side');
       setMirror(dx > 0); // 朝被拖的方向看
     }
-    // 往上拎过阈值就换成"悬空"素材（停一下才换，快速拖动不闪）
+    // 拖起来就换成"手脚扑腾"素材（它挂在 petwrap 里，所以跟着手走）
     liftFromDrag();
-    updateLiftPos();
     e.preventDefault();
   }, { passive: false });
 
@@ -1595,4 +1655,5 @@ window.onerror = function(msg, src, line, col){
 </script>
 </body>
 </html>
+
 

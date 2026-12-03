@@ -30,8 +30,9 @@ FILES = [
     "vid/work_intro.mp4",
     "vid/work_loop.mp4",
     "vid/work_poke.mp4",
-    # 被拎起来（往上拖）时的悬空素材
+    # 拖动时的"手脚扑腾"：原色视频 + 一张拟合背景图（页面里 canvas 逐像素键控）
     "vid/lift.mp4",
+    "vid/lift-bg.png",
     # 待机时的整帧站立循环
     "vid/idle.mp4",
 ]
