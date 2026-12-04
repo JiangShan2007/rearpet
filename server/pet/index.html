@@ -1132,6 +1132,7 @@ var stage    = document.getElementById('stage');
   var flailBuf = null;        // 离屏 canvas（原尺寸画一帧，再逐像素置 alpha）
   var flailBufCtx = null;
   var flailRaf = 0;
+  var flailWatch = 0;       // 拖动结束的硬保护定时器（见 setLift）
   var liftOn = false;
   var LIFT_MOVE = 14;         // 移动超过这么多 px 才算"拖"（比点击判定的 12px 大一点，互不重叠）
 
@@ -1193,8 +1194,29 @@ var stage    = document.getElementById('stage');
       if (p && p.catch) p.catch(function(){});
       cancelAnimationFrame(flailRaf);
       flailRaf = requestAnimationFrame(flailFrame);
+      // 硬保护：扑腾只在"手还按着"的时候存在。两种走歪的情况都要收掉：
+      //  a) pointerup 没送到（手指滑出屏、系统抢走指针、来电切前台）→ drag 一直挂着
+      //  b) drag 还在，但已经 2.5 秒没有任何 pointermove → 指针其实没了
+      // 以前只有 a) 的前半段检查，b) 会让它一直挂在待机画面上。
+      clearInterval(flailWatch);
+      flailWatch = setInterval(function(){
+        var stale = drag && (Date.now() - (drag.lastAt || drag.t)) > 2500;
+        if (!drag || stale) {
+          clearInterval(flailWatch);
+          flailWatch = 0;
+          console.log('[drag-flail] watchdog: ' + (stale ? 'drag went stale' : 'no drag') + ', force off');
+          if (stale) {
+            drag = null;
+            wrap.classList.remove('dragging');
+          }
+          setLift(false);
+          refreshIdleVideo();               // 顺便把待机画面要回来
+        }
+      }, 400);
       console.log('[drag-flail] on');
     } else {
+      clearInterval(flailWatch);
+      flailWatch = 0;
       vFlail.classList.remove('on');
       cancelAnimationFrame(flailRaf);
       flailRaf = 0;
@@ -1300,7 +1322,7 @@ var stage    = document.getElementById('stage');
     setIdleVideo(false);
     stopWalk();                                      // 打断自主走动
     drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
-             ox: pos.x, oy: pos.y, t: Date.now(), moved: 0 };
+             ox: pos.x, oy: pos.y, t: Date.now(), lastAt: Date.now(), moved: 0 };
     wrap.classList.add('dragging');
     e.preventDefault();
   });
@@ -1309,6 +1331,7 @@ var stage    = document.getElementById('stage');
     if (!drag || e.pointerId !== drag.id) return;
     var dx = e.clientX - drag.sx, dy = e.clientY - drag.sy;
     drag.moved = Math.max(drag.moved, Math.abs(dx) + Math.abs(dy));
+    drag.lastAt = Date.now();          // 硬保护要用：判断这次拖动是不是已经没人管了
     pos.x = drag.ox + dx;
     pos.y = drag.oy + dy;
     clampPos(); applyPos();
