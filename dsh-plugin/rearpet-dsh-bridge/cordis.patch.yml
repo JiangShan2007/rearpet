@@ -9,7 +9,8 @@
       name: 'rearpet-dsh-bridge'
       config:
         bridge: 'http://127.0.0.1:8080'
-        doneHoldMs: 6000
+        doneHoldMs: 6000          # 完成瞬间：闪烁 + 欢呼
+        celebrateHoldMs: 39000    # 再跳动这么久，合计约 45 秒后回待机
         errorHoldMs: 20000
         dryRun: false
         debugToolNames: false

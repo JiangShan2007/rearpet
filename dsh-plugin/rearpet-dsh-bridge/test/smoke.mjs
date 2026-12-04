@@ -235,6 +235,32 @@ emit('turn/start', {}, 's9');
 await sleep(200);
 check('卸载后不再推送', pushed.length === 0, `pushed=${pushed.join(',')}`);
 
+// 9) 完成后的两档时效：done（闪烁+欢呼）-> waiting（跳动）-> 彻底 idle（回待机）
+//    线上真值是 6s + 39s ≈ 45 秒，这里按比例缩成 300ms + 300ms。
+{
+  disposeAll();
+  apply(ctx, {
+    bridge: `http://127.0.0.1:${PORT}`,
+    debounceMs: 20,
+    resyncMs: 600000,
+    doneHoldMs: 300,
+    celebrateHoldMs: 300,
+    errorHoldMs: 300,
+    sessionTtlMs: 600000,
+  });
+  pushed.length = 0;
+  emit('turn/start', {}, 's10');
+  await sleep(150);
+  emit('turn/end', { reason: { kind: 'completed' } }, 's10');
+  await sleep(150);
+  check('完成后先 done（闪烁+欢呼）', last() === 'done', `pushed=${pushed.join(',')}`);
+  await sleep(350);
+  check('done 过期后进 waiting（跳动那档）', last() === 'waiting', `pushed=${pushed.join(',')}`);
+  await sleep(500);
+  check('两档都过期后回 idle（不再一直跳）', last() === 'idle', `pushed=${pushed.join(',')}`);
+  disposeAll();
+}
+
 server.close();
 console.log(failures.length ? `\n结果: FAIL (${failures.length} 项)` : '\n结果: PASS');
 process.exit(failures.length ? 1 : 0);

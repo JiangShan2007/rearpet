@@ -30,8 +30,10 @@ export const name = 'rearpet-dsh-bridge';
 
 const DEFAULTS = {
   bridge: 'http://127.0.0.1:8080',
-  /** done 状态保持多久再回落到 waiting（毫秒） */
+  /** done 状态保持多久再进"等你来问"（毫秒）—— 这段是闪烁 + 欢呼 */
   doneHoldMs: 6000,
+  /** "等你来问"再保持多久（毫秒）—— 这段是跳动；连同 doneHoldMs ≈ 45 秒后回待机 */
+  celebrateHoldMs: 39 * 1000,
   /** error 状态保持多久（毫秒） */
   errorHoldMs: 20000,
   /** 会话静默超过这么久就从聚合里清掉（毫秒） */
@@ -187,10 +189,16 @@ let pushAgain = false;      // 推的过程中又变了状态，推完要补一�
     sessions.set(id, { state, at: now, since: prev && prev.state === state ? prev.since : now });
     if (!prev || prev.state !== state) {
       schedulePush();
-      // done / error 是"有时效"的状态：到点要靠自己推一次才能落到 waiting，
+      // done / error 是"有时效"的状态：到点要靠自己推一次才能落到下一档，
       // 否则页面会一直停在完成/出错那一帧，等下一个事件才动。
-      if (state === 'done') schedulePushAfter(cfg.doneHoldMs);
-      else if (state === 'error') schedulePushAfter(cfg.errorHoldMs);
+      // done 有两档：先庆祝 doneHoldMs（闪烁+欢呼），再"等人来问" celebrateHoldMs，
+      // 然后彻底回 idle（待机站立）。两档各推一次。
+      if (state === 'done') {
+        schedulePushAfter(cfg.doneHoldMs);
+        schedulePushAfter(cfg.doneHoldMs + cfg.celebrateHoldMs);
+      } else if (state === 'error') {
+        schedulePushAfter(cfg.errorHoldMs);
+      }
     }
   }
 
@@ -213,8 +221,20 @@ let pushAgain = false;      // 推的过程中又变了状态，推完要补一�
       if (s.state === 'asking') asking = true;
       else if (s.state === 'working') working = true;
       else if (s.state === 'error') { if (now - s.since < cfg.errorHoldMs) error = true; }
-      else if (s.state === 'done') { if (now - s.since < cfg.doneHoldMs) done = true; else waiting = true; }
-      else if (s.state === 'waiting' || s.state === 'idle') waiting = true;
+      else if (s.state === 'done') {
+        // 完成后的两段："庆祝" doneHoldMs（闪烁 + 欢呼），然后"等你来问"
+        // celebrateHoldMs（跳动）。加起来约 45 秒，之后彻底安静回到待机，
+        // 不然那套闪烁+跳动会一直挂着，看起来像她永远在等你。
+        const age = now - s.since;
+        if (age < cfg.doneHoldMs) done = true;
+        else if (age < cfg.doneHoldMs + cfg.celebrateHoldMs) waiting = true;
+        // 超过就不再计数 —— 会话留着，但不再影响宠物画面
+      }
+      else if (s.state === 'waiting' || s.state === 'idle') {
+        // 同理：别的收尾（中断/异常结束）走的是 waiting 直接那一档，
+        // 也只让它打扰 celebrateHoldMs 这么久，之后回待机。
+        if (now - s.since < cfg.celebrateHoldMs) waiting = true;
+      }
     }
     // 有人在等你 > 有人在干活 > 出错了 > 刚完成 > 待命
     if (asking) return 'asking';
