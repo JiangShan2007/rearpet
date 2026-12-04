@@ -1141,6 +1141,9 @@ var stage    = document.getElementById('stage');
    *  差得少的算背景（alpha=0）。这样她的颜色完全不掉，背景彻底透明。 */
   function flailFrame(){
     if (!liftOn || !vLiftSrc || !vFlail || !flailCtx) return;
+    // 自终止：渲染循环本身就是"拖动还活着"的判据，没有拖动立刻收摊，
+    // 不会出现"canvas 留在待机画面上"的情况。
+    if (!drag) { setLift(false); refreshIdleVideo(); return; }
     var w = vFlail.width, h = vFlail.height;
     if (!flailBuf) {
       flailBuf = document.createElement('canvas');
@@ -1194,24 +1197,24 @@ var stage    = document.getElementById('stage');
       if (p && p.catch) p.catch(function(){});
       cancelAnimationFrame(flailRaf);
       flailRaf = requestAnimationFrame(flailFrame);
-      // 硬保护：扑腾只在"手还按着"的时候存在。两种走歪的情况都要收掉：
-      //  a) pointerup 没送到（手指滑出屏、系统抢走指针、来电切前台）→ drag 一直挂着
-      //  b) drag 还在，但已经 2.5 秒没有任何 pointermove → 指针其实没了
-      // 以前只有 a) 的前半段检查，b) 会让它一直挂在待机画面上。
+      // 硬保护：**扑腾只在拖动进行中**（结构上保证，不靠"多久没动"猜）。
+      // 只在 drag 已经不存在时收尾 —— 不能因为"2.5 秒没移动"就当成结束，
+      // 那是踩过的坑：你按住她不动（或慢慢挪）时会被误判，扑腾闪一下、
+      // 甚至拖动本身被切断（之后她就不跟手了）。
+      // 真正的"指针没了"由 lostpointercapture / pointercancel / blur 负责。
       clearInterval(flailWatch);
       flailWatch = setInterval(function(){
-        var stale = drag && (Date.now() - (drag.lastAt || drag.t)) > 2500;
-        if (!drag || stale) {
-          clearInterval(flailWatch);
-          flailWatch = 0;
-          console.log('[drag-flail] watchdog: ' + (stale ? 'drag went stale' : 'no drag') + ', force off');
-          if (stale) {
-            drag = null;
-            wrap.classList.remove('dragging');
-          }
-          setLift(false);
-          refreshIdleVideo();               // 顺便把待机画面要回来
-        }
+        // 精确判据：指针捕获还在不在。手指抬起/被系统收走时捕获会释放，
+        // 而"按住不动"不会 —— 所以不能用"多久没移动"来猜。
+        var held = true;
+        if (drag) { try { held = hit.hasPointerCapture(drag.id); } catch (e) { held = true; } }
+        if (drag && held) return;
+        clearInterval(flailWatch);
+        flailWatch = 0;
+        console.log('[drag-flail] watchdog: ' + (drag ? 'pointer capture lost' : 'drag gone') + ', force off');
+        if (drag) { drag = null; wrap.classList.remove('dragging'); }
+        setLift(false);
+        refreshIdleVideo();               // 顺便把待机画面要回来
       }, 400);
       console.log('[drag-flail] on');
     } else {
@@ -1362,6 +1365,33 @@ var stage    = document.getElementById('stage');
     setMirror(false);
     endDrag(true);
   });
+
+  /* 指针被系统收走的三条路，都要当成"松手"。
+     漏掉任何一条，drag 就会一直挂着 —— 表现就是扑腾留在屏幕上（像待机动作）。 */
+  hit.addEventListener('lostpointercapture', function(){
+    if (!drag) return;
+    console.log('[drag] lostpointercapture -> end');
+    endDrag(true);
+  });
+  window.addEventListener('blur', function(){
+    if (!drag) return;
+    console.log('[drag] window blur -> end');
+    endDrag(true);
+  });
+  document.addEventListener('visibilitychange', function(){
+    if (!document.hidden || !drag) return;
+    console.log('[drag] page hidden -> end');
+    endDrag(true);
+  });
+
+  /* 万不得已的兜底：拖动状态 10 秒没有任何指针动静（不是"按住不动"——
+     按住不动也还会有事件；这是事件彻底丢了），就当松手收尾。 */
+  setInterval(function(){
+    if (!drag) return;
+    if (Date.now() - (drag.lastAt || drag.t) < 10000) return;
+    console.log('[drag] stale for 10s -> end');
+    endDrag(true);
+  }, 2000);
 
   window.addEventListener('resize', function(){ clampPos(); applyPos(); });
 
