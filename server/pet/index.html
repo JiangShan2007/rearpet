@@ -1063,6 +1063,13 @@ var stage    = document.getElementById('stage');
       loopPaused: wLoop ? wLoop.paused : null,
       loopTime: wLoop ? wLoop.currentTime : null,
       bubble: document.getElementById('bubble') ? document.getElementById('bubble').textContent : null,
+      // 排障：扑腾/拖动/待机视频三者的真实状态（"扑腾挂在待机上"靠这几个定位）
+      flailing: liftOn,
+      flailShown: !!(vFlail && vFlail.classList.contains('on')),
+      dragging: !!drag,
+      idleVideo: idleVideoOn,
+      wrapCls: wrap.className,
+      stageCls: document.getElementById('stage').className,
       href: location.href
     };
   };
@@ -1249,6 +1256,23 @@ var stage    = document.getElementById('stage');
   function idleVideoAllowed(){
     return cur === 'idle' && !drag && !liftOn && !workOn;
   }
+
+  /* ---------- 不变量守卫 ----------
+     唯一合法的"扑腾"是：**手指正按着她**（drag 存在）。不管中间因为什么原因
+     （异常、事件丢失、class 与状态变量不同步）跑偏了，这里每 500ms 强制定一次：
+     没有拖动就一律收掉，并把待机画面要回来。这条守卫不依赖任何一次事件，
+     是最后一道保险。 */
+  setInterval(function(){
+    var shown = (vFlail && vFlail.classList.contains('on'));
+    var classes = wrap.classList.contains('flailing') || stage.classList.contains('flailing');
+    if (drag) return;                       // 正在拖，合法
+    if (!shown && !classes && !liftOn) return;
+    console.log('[drag-flail] guard: no drag but flail is up (shown=' + shown
+      + ' classes=' + classes + ' liftOn=' + liftOn + ') -> force off');
+    try { liftOn = true; } catch (e) { }    // 先置 true，好让 setLift(false) 真的走清理
+    setLift(false);
+    refreshIdleVideo();
+  }, 500);
 
   function setIdleVideo(on){
     if (on === idleVideoOn) return;
@@ -1674,6 +1698,10 @@ var stage    = document.getElementById('stage');
       breaks: stuckBreaks,
       polls: polls,
       down: bridgeDown,
+      // 排障用：native 每 10 秒记一行，这两项能看出"扑腾"有没有在没拖的时候挂着
+      flail: liftOn ? 1 : 0,
+      flailShown: (vFlail && vFlail.classList.contains('on')) ? 1 : 0,
+      drag: drag ? 1 : 0,
       href: location.href
     };
   };

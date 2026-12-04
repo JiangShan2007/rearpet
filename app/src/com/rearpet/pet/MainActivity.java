@@ -283,6 +283,14 @@ public class MainActivity extends Activity {
                 // 踢了 15 脚一句都没回：先 reload 再说，这是最后的手段
                 if (nudgeMissStreak >= 15) { maybeReload("no ack for 15+ nudges"); nudgeMissStreak = 0; }
 
+                // 每 5 秒重申一次"全屏、没有状态栏"。
+                // 背屏上宠物窗口拿不到焦点（mCurrentFocus=null），所以
+                // onWindowFocusChanged 那条路根本不会触发 —— MIUI 一旦把
+                // 状态栏/导航栏弹出来，就没人收回去了。
+                if (petShown && nudgeCount % 5 == 0) {
+                    try { hideSystemBars(); } catch (Throwable ignored) { }
+                }
+
                 ui.postDelayed(this, bridgeDownSeen ? 3000L : 1000L);
             }
         };
