@@ -197,8 +197,13 @@ public class MainActivity extends Activity {
 
             @Override
             public void onReceivedHttpError(WebView v, WebResourceRequest req, WebResourceResponse r) {
-                if (req != null) {
-                    Log.w(TAG, "http " + r.getStatusCode() + " " + req.getUrl());
+                if (req == null) return;
+                Log.w(TAG, "http " + r.getStatusCode() + " " + req.getUrl());
+                // 主文档返回 404/500 时 onReceivedError 不会触发（那只管网络层错误），
+                // 于是页面会一直黑着、也不回退内置副本。这条补上。
+                if (req.isForMainFrame() && r.getStatusCode() >= 400 && !triedLocal) {
+                    mainError = true;
+                    fallbackToLocal();
                 }
             }
 
@@ -206,7 +211,15 @@ public class MainActivity extends Activity {
             @SuppressWarnings("deprecation")
             public void onReceivedError(WebView v, int code, String desc, String failingUrl) {
                 Log.w(TAG, "legacy error " + code + " " + desc + " " + failingUrl);
-                if (!triedLocal) {
+                // 旧回调会为**任何**资源调用（旧文档明确写了），只对一个 404 的图片
+                // 就永久切到内置副本，反而把好好的远端页面丢掉。只认主文档。
+                boolean mainDoc = false;
+                try {
+                    String cur = v != null && v.getUrl() != null ? v.getUrl() : "";
+                    mainDoc = failingUrl == null || cur.isEmpty()
+                            || failingUrl.equals(cur) || cur.startsWith(failingUrl);
+                } catch (Throwable ignored) { }
+                if (mainDoc && !triedLocal) {
                     mainError = true;
                     fallbackToLocal();
                 }
@@ -280,8 +293,13 @@ public class MainActivity extends Activity {
                     Log.w(TAG, "nudge unacked x" + nudgeMissStreak
                             + " (ui thread or webview stalled)");
                 }
-                // 踢了 15 脚一句都没回：先 reload 再说，这是最后的手段
-                if (nudgeMissStreak >= 15) { maybeReload("no ack for 15+ nudges"); nudgeMissStreak = 0; }
+                // 踢了 15 脚一句都没回：先 reload 再说，这是最后的手段。
+                // 但熄屏/背屏休眠时 WebView 的回调本来就回不来，这时的"没回执"
+                // 不是僵死 —— 和另外两条 reload 一样，屏幕不亮就不重载。
+                if (nudgeMissStreak >= 15) {
+                    if (isInteractive()) maybeReload("no ack for 15+ nudges");
+                    nudgeMissStreak = 0;
+                }
 
                 // 每 5 秒重申一次"全屏、没有状态栏"。
                 // 背屏上宠物窗口拿不到焦点（mCurrentFocus=null），所以
@@ -354,6 +372,11 @@ public class MainActivity extends Activity {
      */
     private void maybeReloadWedged(int ago) {
         if (lastPageOkAt <= 0) return;
+        // 预览页（?state=xxx）本来就不轮询，永远不会有"成功往返"——这时候
+        // 按这条判据重载，等于拿预览页排查时它每 60 秒被刷一次。
+        try {
+            if (web != null && web.getUrl() != null && web.getUrl().contains("state=")) return;
+        } catch (Throwable ignored) { }
         if (System.currentTimeMillis() - lastPageOkAt < 25000) return;
         if (!nativeBridgeOk) return;          // 电脑那边也不通，那就不是页面的问题
         // 屏幕黑了 / 不在前台时不判："熄屏后 WebView 的请求会挂住"是系统行为，
@@ -395,8 +418,10 @@ public class MainActivity extends Activity {
                     boolean ok = false;
                     java.net.HttpURLConnection c = null;
                     try {
+                        // 打 /ping 不打 /status：/status 的 hits 是"页面还在不在轮询"
+                        // 的服务端判据，原生探活混进去会让这条证据永远成立。
                         c = (java.net.HttpURLConnection) new java.net.URL(
-                                "http://127.0.0.1:8080/status").openConnection();
+                                "http://127.0.0.1:8080/ping").openConnection();
                         c.setConnectTimeout(2000);
                         c.setReadTimeout(2000);
                         c.setUseCaches(false);
@@ -476,7 +501,16 @@ public class MainActivity extends Activity {
         ensureWeb();
         setContentView(web);
         hideSystemBars();     // DecorView 建好之后才能取 insets controller
-        loadRemote();
+        // 只在"还没开始加载"或"当前不是目标页"时才 loadUrl。
+        // 以前每次都调，于是宠物被官方桌面挤下去再回来就整页重载：
+        // 待机视频从头开始、working 重走一遍 intro、拖动位置和气泡全丢。
+        String cur = null;
+        try { cur = web.getUrl(); } catch (Throwable ignored) { }
+        if (cur == null || !cur.contains("/pet/index.html")) {
+            loadRemote();
+        } else {
+            Log.i(TAG, "showPet: reuse loaded page " + cur);
+        }
     }
 
     // ---------------------------------------------------- 主屏：不画宠物，请求搬家
@@ -538,9 +572,17 @@ public class MainActivity extends Activity {
         }
         File f = new File(dir, "relocate");
         try {
-            FileOutputStream out = new FileOutputStream(f, false);
+            // 原子替换：petd 每秒会 cat 一次这个文件再删掉，直接截断重写可能被它
+            // 读到半个（甚至空的）内容，那一次搬家请求就丢了。
+            File tmp = new File(dir, "relocate.tmp");
+            FileOutputStream out = new FileOutputStream(tmp, false);
             out.write(String.valueOf(System.currentTimeMillis()).getBytes("UTF-8"));
             out.close();
+            if (!tmp.renameTo(f)) {
+                FileOutputStream o2 = new FileOutputStream(f, false);
+                o2.write(String.valueOf(System.currentTimeMillis()).getBytes("UTF-8"));
+                o2.close();
+            }
             Log.i(TAG, "relocate: 已写请求文件 " + f.getAbsolutePath());
         } catch (Throwable t) {
             Log.w(TAG, "relocate: 写请求文件失败", t);

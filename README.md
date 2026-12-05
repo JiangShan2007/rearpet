@@ -73,7 +73,7 @@ result code=102
 
 ### ⬇️ 直接下载
 
-**[rearpet.apk v0.5.3](https://github.com/JiangShan2007/rearpet/releases/latest)** — 3.6 MB
+**[rearpet.apk v0.5.4](https://github.com/JiangShan2007/rearpet/releases/latest)** — 5.6 MB
 
 ### 前置条件
 
@@ -139,7 +139,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File daemon\autostart.ps1 -Remove
 3. **不能反复 `move-stack 0→1`**：那会让**主屏闪一下**，这是很多背屏脚本的观感杀手
 4. 触摸事件从 `/dev/input/eventN` 读，**eventN 每次重启都会变**，必须按设备名 `Xiaomi_Touch_Input_1` 动态解析
 5. `sendevent` 写不进去（无权限），所以只能「读手势 → 执行命令」，不能模拟点击
-6. 动画是**精灵图 + WebP**：31 帧待机循环、24 帧走路、21 帧转身，全部塞进 3.6MB 的 APK
+6. 动画是**精灵图 + WebP**：31 帧待机循环、24 帧走路、21 帧转身，连同几段真视频一起塞进 5.6MB 的 APK
 
 ### 状态从哪来（V1.0）
 

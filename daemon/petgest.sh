@@ -32,7 +32,17 @@ active=0      # 当前手势进行中
 MIN_ONE=6000  # 主位移门槛：60px（驱动上报单位 1/100 px，背屏高 596px）
 MIN_TWO=4000  # 另一根手指至少也要移动 40px，才算「双指一起滑」
 
-while IFS=' ' read -r t n v; do
+while IFS=' ' read -r a b c d; do
+    # 两种输入格式都要能吃：
+    #   不带前缀：EV_ABS ABS_MT_SLOT 00000000
+    #   带前缀  ：/dev/input/event6: EV_ABS ABS_MT_SLOT 00000000
+    # getevent 的 -q 在不同 Android 版本上去不去前缀并不统一，夹具里也只覆盖了
+    # 前者；这里按"第一段是不是以冒号结尾"判断，两种都归一化成 t/n/v。
+    if [ "${a%:}" != "$a" ]; then
+        t=$b; n=$c; v=$d
+    else
+        t=$a; n=$b; v=$c
+    fi
     case "$t" in
         EV_ABS)
             case "$n" in

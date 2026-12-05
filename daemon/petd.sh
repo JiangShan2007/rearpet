@@ -40,6 +40,9 @@ PIDF=/data/local/tmp/petd.pid
 KIDS=/data/local/tmp/petd.kids
 LASTF=/data/local/tmp/petd.last
 CNTF=/data/local/tmp/petd.fights
+CNT_AT=/data/local/tmp/petd.fights.at
+# 单实例锁（--kill 分支也要用到，所以定义必须在它前面）
+LOCKD=/data/local/tmp/petd.lockdir
 # App 的「请把我搬到背屏」请求文件（App 写、这里读并删除）
 REQ=/storage/emulated/0/Android/data/com.rearpet.pet/files/relocate
 # 「用户主动停用」标记。放在 App 私有目录（重启不会被清），
@@ -241,14 +244,24 @@ reclaim() {
     if ! cool 2 reclaim; then
         return
     fi
-    # 同 30 秒内连续被抢 6 次以上，说明官方在反复抢，先退让一会儿，
-    # 免得两边每秒互殴（既费电，背屏也一直在闪）
-    cnt=$(cat "$CNTF" 2>/dev/null || echo 0)
+    # 30 秒窗口内连续被抢 6 次以上，说明官方在反复抢，先退让一会儿，
+    # 免得两边每秒互殴（既费电，背屏也一直在闪）。
+    # 计数必须按时间窗衰减 —— 以前 verify_loop 每 15 秒把它清零，
+    # 窗口被压到 ≤15 秒，这条退让逻辑实际上永远走不到。
+    now_ts=$(date +%s)
+    at=$(cat "$CNT_AT" 2>/dev/null || echo 0)
+    if [ $((now_ts - at)) -gt 30 ]; then
+        cnt=0
+    else
+        cnt=$(cat "$CNTF" 2>/dev/null || echo 0)
+    fi
     cnt=$((cnt + 1))
     echo "$cnt" > "$CNTF"
+    echo "$now_ts" > "$CNT_AT"
     if [ "$cnt" -gt 6 ]; then
-        log "rec: 官方在反复抢前台（已 $cnt 次），退让 15 秒"
+        log "rec: 官方在反复抢前台（30 秒内 $cnt 次），退让 15 秒"
         echo 0 > "$CNTF"
+        echo 0 > "$CNT_AT"
         sleep 15
     fi
     raise_pet auto
@@ -345,7 +358,8 @@ verify_loop() {
                     ;;
             esac
         fi
-        echo 0 > "$CNTF"
+        # 这里**不能**清零 $CNTF：它记的是"30 秒窗口内被官方抢了几次前台"，
+        # 每 15 秒清零一次就把窗口压成 15 秒，reclaim 里的"退让 15 秒"永远走不到。
         rotate_log          # 常驻进程不能只在启动时轮转，否则几周就是几十 MB
         sleep 15
     done
@@ -464,8 +478,7 @@ fi
 
 # 单实例闸门：上面「读 pid → 判断 → 写 pid」不是原子的，两个启动并发时
 # 会同时通过（日志里每条 rec 出现两遍就是这么来的）。mkdir 是原子的，
-# 用它当锁；持锁进程已死就把锁抢过来。
-LOCKD=/data/local/tmp/petd.lockdir
+# 用它当锁；持锁进程已死就把锁抢过来。（$LOCKD 在文件头就定义了）
 for i in 1 2 3; do
     if mkdir "$LOCKD" 2>/dev/null; then
         echo $$ > "$LOCKD/pid"

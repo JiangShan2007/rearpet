@@ -138,7 +138,9 @@ let pushAgain = false;      // 推的过程中又变了状态，推完要补一�
         asks.delete(id);
         const kind = turnEndKind(d);
         if (kind === 'error') setSession(id, 'error', now);
-        else if (kind === 'completed' || kind === 'max-tokens') setSession(id, 'done', now);
+        // 只有真正跑完才"欢呼完成"；max-tokens 是被截断，按"等你来问"处理
+        // （以前文档写的是 waiting、代码归 done，两边对不上）。
+        else if (kind === 'completed') setSession(id, 'done', now);
         else setSession(id, 'waiting', now);
         return;
       }

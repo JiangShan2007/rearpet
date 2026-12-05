@@ -9,11 +9,13 @@ const ROOT = __dirname;
 // 当前状态。真实来源是 dsh-plugin/rearpet-dsh-bridge：那个 DSH 插件订阅会话的
 // turn/start、turn/end，把状态推到这里；/set 只是手动驱动/调试用的旁路。
 const now = {
-  state: 'idle',        // idle | working | waiting | error | done | offline
-  link: 'connected',    // connected | lost
+  state: 'idle',        // idle | working | asking | waiting | done | error
   note: '',
   pokeAt: 0,
-  seq: 0
+  seq: 0,
+  // 下面两个是统计量，不参与业务
+  hits: 0,              // 页面轮询次数（原生探活不算，见 /ping）
+  lastPageHit: 0        // 页面最后一次轮询的时间；"手机还连着吗"就靠它
 };
 
 const MIME = {
@@ -28,9 +30,9 @@ const MIME = {
   '.json': 'application/json; charset=utf-8'
 };
 
-function send(res, code, body, type) {
-  res.writeHead(code, {
-    'Content-Type': type || 'text/plain; charset=utf-8',
+function baseHeaders(res) {
+  return {
+    'Content-Type': 'text/plain; charset=utf-8',
     'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': '*',
     // 强制关连接。页面经 adb reverse 连过来，那条隧道会把空闲的 keep-alive
@@ -38,26 +40,57 @@ function send(res, code, body, type) {
     // 请求越积越多，最后整个页面"卡住"（手机 curl 却一直是 200）。
     // 每次新连接的开销在回环上可以忽略。
     'Connection': 'close'
-  });
+  };
+}
+
+function send(res, code, body, type) {
+  const h = baseHeaders(res);
+  if (type) h['Content-Type'] = type;
+  res.writeHead(code, h);
   res.end(body);
 }
 
+/* /status 里的 link 以前是个从来不变的常量（进程一起来就是 connected），
+   拿它验收"桥接恢复"等于永远通过。现在按"页面最后一次轮询距今多久"推导：
+   页面 0.5 秒一轮，3 秒没有任何轮询就说明手机那边断了。 */
+function linkState() {
+  if (!now.lastPageHit) return 'lost';
+  return (Date.now() - now.lastPageHit < 3000) ? 'connected' : 'lost';
+}
+
 const server = http.createServer((req, res) => {
-  const u = new URL(req.url, 'http://localhost');
+  // 畸形的请求目标（例如代理式绝对 URI）会让 new URL 抛异常，而这里没有
+  // try/catch 的话就是未捕获异常、整个桥接进程退出。
+  let u;
+  try {
+    u = new URL(req.url, 'http://localhost');
+  } catch (e) {
+    return send(res, 400, 'bad request target');
+  }
   const p = u.pathname;
 
   if (p === '/status') {
-    // hits 是"页面还在不在轮询"的唯一服务端证据。
-    // 以前它不留任何痕迹，排"背屏没反应"时只能靠猜。
-    now.hits = (now.hits || 0) + 1;
-    now.lastHit = Date.now();
+    // hits 只统计页面轮询。原生探活走 /ping —— 否则 WebView 冻死了
+    // hits 仍然稳定上涨，"页面还在不在轮询"这条唯一的服务端证据就废了。
+    now.hits += 1;
+    now.lastPageHit = now.lastHit = Date.now();
     if (process.env.TRACE_STATUS) {
       // 排障用：按 UA 分组统计，一眼看出是不是有多个客户端在轮询
       const ua = String(req.headers['user-agent'] || '-').slice(0, 48);
       now._ua = now._ua || {};
       now._ua[ua] = (now._ua[ua] || 0) + 1;
     }
-    return send(res, 200, JSON.stringify(now), MIME['.json']);
+    const out = { link: linkState(), lastPageAgoMs: now.lastPageHit ? Date.now() - now.lastPageHit : -1 };
+    for (const k of Object.keys(now)) {
+      if (k === '_ua' || k === 'lastPageHit' || k === 'lastHit') continue;
+      out[k] = now[k];
+    }
+    return send(res, 200, JSON.stringify(out), MIME['.json']);
+  }
+
+  if (p === '/ping') {
+    // 原生健康探测专用：不动 hits，只回一句"我活着"
+    return send(res, 200, 'pong');
   }
   if (p === '/set') {
     const s = u.searchParams.get('state');
@@ -89,22 +122,37 @@ const server = http.createServer((req, res) => {
     return send(res, 200, 'ok');
   }
   if (p === '/cmd') {
+    // 这个接口会在手机页面里 eval 任意 JS，所以不能任由"任意网页"打进来：
+    //  - 浏览器跨站发起的请求一定带 Sec-Fetch-Site（cross-site/same-site），
+    //    这里直接拒；curl / PowerShell 这类不带这个头，照常可用。
+    //  - /cmd 不返回 Access-Control-Allow-Origin，跨站读不到回包。
+    const sfs = String(req.headers['sec-fetch-site'] || '');
+    if (sfs && sfs !== 'none' && sfs !== 'same-origin') {
+      return send(res, 403, 'cross-site /cmd is not allowed');
+    }
     const js = u.searchParams.get('js');
     if (js) {
       // id 必须单调递增：不能用 now.cmd.id + 1，因为页面 /cmdack 之后我们会把
       // now.cmd 清掉，那样下一条又从 1 开始，页面记着 lastCmdId=1 就会一直忽略。
       now.cmdSeq = (now.cmdSeq || 0) + 1;
-      now.cmd = { id: now.cmdSeq, js: js };
+      // 指令带 TTL：手机离线几小时后重连，不该把几小时前那条任意 JS 翻出来执行。
+      now.cmd = { id: now.cmdSeq, js: js, at: Date.now() };
       console.log('[cmd] ' + js.slice(0, 80));
     }
-    return send(res, 200, JSON.stringify(now), MIME['.json']);
+    return send(res, 200, JSON.stringify({ cmd: now.cmd || null }), MIME['.json']);
+  }
+
+  if (p === '/page') {
+    // 页面自报"我还活着，而且我现在显示的是 X"——比只看 hits 更有信息量
+    now.lastPageHit = now.lastHit = Date.now();
+    return send(res, 200, 'ok');
   }
 
   // 页面里的资产（图片、精灵图）全部用相对路径，这样同一份 index.html
   // 既能被这里直接服务，也能在 file:// 下当 APK 内置的离线副本用。
   // 所以 / 必须跳到 /pet/index.html，否则相对路径会解析到根目录。
   if (p === '/') {
-    res.writeHead(302, { Location: '/pet/index.html' });
+    res.writeHead(302, { Location: '/pet/index.html', 'Connection': 'close' });
     return res.end();
   }
 
@@ -131,7 +179,10 @@ const server = http.createServer((req, res) => {
         'Content-Range': `bytes ${start}-${end}/${total}`,
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'no-store',
-        'Access-Control-Allow-Origin': '*'
+        'Access-Control-Allow-Origin': '*',
+        // 206 是 <video> 循环/seek 真正走的热路径，最容易撞上"隧道丢空闲连接、
+        // WebView 复用死 socket"那个坑，所以这里也必须关连接（以前漏了）。
+        'Connection': 'close'
       });
       return res.end(data.subarray(start, end + 1));
     }

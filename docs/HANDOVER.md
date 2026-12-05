@@ -119,7 +119,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\device-check.ps1 -Seco
 
 桥接接口（`server/server.js`）：
 - `GET /status` → `{state, link, pokeAt, cmd}`
-- `GET /set?state=working|waiting|done|error|idle`（现在是手动旁路，正常由插件推）
+- `GET /set?state=working|asking|waiting|done|error|idle`（现在是手动旁路，正常由插件推）
 - `GET /poke` → 让宠物反应一下
 - `GET /cmd?js=<代码>` → 在页面里执行任意 JS（调试用）
 

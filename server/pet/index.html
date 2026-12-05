@@ -669,6 +669,11 @@ var stage    = document.getElementById('stage');
   var lastPoke = (function(){
     try { return Number(localStorage.getItem('rearpet.pokeAt') || 0) || 0; } catch(e){ return 0; }
   })();
+  /* 换 origin（远端 8080 ↔ APK 内置副本 809x）时 localStorage 是分开的：
+     新 origin 读到 0，而服务端 pokeAt 还留着很久以前那一次 —— 第一次轮询就会
+     把它重演一遍（"刚回到离线她自己弹一下"）。第一条成功轮询时如果本地水位
+     还是 0，就直接认领当前值、不播反应。 */
+  var pokeAdopted = lastPoke > 0;
   var rxTimer = null;
   var viewTimer = null;
   var qs = new URLSearchParams(location.search);
@@ -677,6 +682,9 @@ var stage    = document.getElementById('stage');
 
   function setView(name){
     if(curView === name) return;
+    // 转身动画进行中：别被外部定时器（漫游收尾、workStop 回程、随机小动作）
+    // 硬切回站立图 —— 那会让她"还没转完就闪一下站定"。
+    if (turnBusy && name !== 'turn') { console.log('[view] skip ' + name + ' (turning)'); return; }
     curView = name;
     if (name !== 'turn') turnHeld = false;   // 切去别的视图就不再算"停在背面"
     Object.keys(views).forEach(function(k){
@@ -766,6 +774,7 @@ var stage    = document.getElementById('stage');
   var wIntro = document.getElementById('vWorkIntro');
   var wLoop  = document.getElementById('vWorkLoop');
   var workOn = false, workT = null, workT2 = null, workT3 = null;
+  var workStartedAt = 0;      // workStart 的时刻：给"场景没挂上"的守卫用
 
   function playWork(el){
     if (!el) return;
@@ -778,6 +787,7 @@ var stage    = document.getElementById('stage');
   function workStart(){
     if (workOn || !wIntro) return;
     workOn = true;
+    workStartedAt = Date.now();
     clearTimeout(workT); clearTimeout(workT2); clearTimeout(workT3);
     pokeBusy = false;                       // 上一次残留的戳反应别带进来
     if (wPoke) { wPoke.classList.remove('on'); try { wPoke.pause(); } catch(e){} }
@@ -801,6 +811,19 @@ var stage    = document.getElementById('stage');
         if (wLoop) wLoop.classList.remove('on');
         playWork(wIntro);
         wrap.classList.add('inwork');
+        // 兜底：视频没起来（404 / 隧道抖动 / 解码失败）时不能让她凭空消失 ——
+        // 没有这条，整段 working 里 #petwrap 都是 opacity:0，屏幕上只剩背景。
+        workT3 = setTimeout(function(){
+          if (!workOn) return;
+          var bad = !wIntro || wIntro.error || wIntro.readyState < 2;
+          if (bad) {
+            console.log('[work] intro not playable (ready=' + (wIntro ? wIntro.readyState : -1)
+              + ' err=' + (wIntro && wIntro.error ? wIntro.error.code : 0) + ') -> fall back to sprite');
+            wrap.classList.remove('inwork');   // 把立绘放回来
+            workOn = false;
+            if (typeof refreshIdleVideo === 'function') refreshIdleVideo();
+          }
+        }, 1800);
       }, 160);
     }, dur + 80);
   }
@@ -927,9 +950,13 @@ var stage    = document.getElementById('stage');
 
   function applyState(s){
     if(s === cur) return;
+    // 拖着她的过程中状态变了：不能立刻执行 —— workStart/workStop 会改写
+    // #petwrap 的 inline transform（1.27 秒线性过渡）并把它设成透明，
+    // 于是她会从手指底下被拽走、甚至"消失"。先记下，松手后再跑。
+    if (drag) { pendingState = s; console.log('[state] defer ' + s + ' (dragging)'); return; }
     cur = s;
     setStateClass(s);
-    if (s !== 'idle' && typeof stopWalk === 'function' && !drag) stopWalk();
+    if (s !== 'idle' && typeof stopWalk === 'function') stopWalk();
     sparkles.classList.toggle('on', s === 'done');
     if(s === 'done') makeSparkles();
     setStatus(statusFor(s), s === 'waiting' || s === 'asking' || s === 'error');
@@ -938,6 +965,8 @@ var stage    = document.getElementById('stage');
     // 待机时用那段整帧站立循环；别的状态（干活/悬空/出错…）一律让位给各自的画面
     if (typeof refreshIdleVideo === 'function') refreshIdleVideo();
   }
+  /** 拖拽期间被推迟的状态；松手后由 endDrag 补跑 */
+  var pendingState = null;
 
   var RX_CLASSES = ['rx-startle','rx-hop','rx-lean','rx-shiver','rx-spin',
                     'rx-nuzzle','rx-soothe','rx-hurt'];
@@ -997,6 +1026,14 @@ var stage    = document.getElementById('stage');
     console.log('[poke] src=' + source + ' cur=' + cur + ' workOn=' + workOn
       + ' pokeBusy=' + pokeBusy + ' view=' + curView);
     if(cur === 'offline') return;          // 旧版本才有这个状态，留着防御
+    // 她现在是整帧待机视频（#petwrap opacity:0）时，**任何**来源的戳都要先把视频
+    // 让开，否则反应、气泡、poke-pop 全在那层透明里 —— 屏幕上一动不动。
+    // 以前只有真实 pointerdown 会关它，于是 /poke（电脑端）在待机态完全没反应。
+    if (idleVideoOn) {
+      clearTimeout(idleBackTimer);
+      idleBackTimer = 0;
+      setIdleVideo(false);
+    }
     // 正在走路被戳：先把走路收掉。否则走路帧和反应层会同时可见（"两个人"），
     // 而且位移过渡还在跑，看起来像被拖着走。
     if (walking) stopWalk();
@@ -1030,7 +1067,13 @@ var stage    = document.getElementById('stage');
       suppressUntil = Date.now() + 1500;
       fetch(BRIDGE + '/poke')
         .then(function(r){ return r.json(); })
-        .then(function(j){ if(j && j.pokeAt) lastPoke = j.pokeAt; })
+        .then(function(j){
+          if (!j || !j.pokeAt) return;
+          lastPoke = j.pokeAt;
+          // 水位也要落盘：不然本地戳完马上赶上页面重载，新页面读到旧水位，
+          // 第一次轮询会把刚才那一下再演一遍（远程那条路早就写了，这里漏了）。
+          try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
+        })
         .catch(function(){});
     }
 
@@ -1101,7 +1144,12 @@ var stage    = document.getElementById('stage');
   var drag = null;
 
   function applyPos(){
-    wrap.style.transform = 'translate(' + pos.x.toFixed(1) + 'px,' + pos.y.toFixed(1) + 'px)';
+    // 干活时 #petwrap 的 transform 是 workStart 写的工位偏移，这里不能覆盖，
+    // 否则拖动会把"坐在工位"的对位破坏掉，收工时"走回原位"的起点也错了。
+    // 扑腾素材的定位照常按 pos 算（它是独立的一层）。
+    if (!workOn) {
+      wrap.style.transform = 'translate(' + pos.x.toFixed(1) + 'px,' + pos.y.toFixed(1) + 'px)';
+    }
     // 扑腾素材在舞台顶层（必须：放进带 transform 的容器里，mix-blend-mode 就会
     // 和容器内部的透明底混合，黑底会直接露出来变成一块黑方块）。所以它的位置
     // 得手动跟立绘锚点对齐：横向居中于锚点，脚踩在锚点的地面上。
@@ -1247,7 +1295,7 @@ var stage    = document.getElementById('stage');
      一碰就切回立绘（只有立绘能跟着手指走、能播反应动画），松手 2.5 秒后回到视频。
      视频位置是固定的，所以她的"家"也跟着定在视频里那个位置。 */
   // 注意 id：待机精灵图那个元素已经叫 vIdle 了，这个视频必须叫别的名字
-  var vIdle = document.getElementById('vIdleVid');
+  var vIdleVidEl = document.getElementById('vIdleVid');   // 注意别叫 vIdle：那是待机精灵图
   var idleVideoOn = false;
   var idleBackTimer = 0;
   /** 视频里她的中心相对舞台宽度的位置（976 里约 800），减去立绘锚点 65.15% */
@@ -1274,21 +1322,60 @@ var stage    = document.getElementById('stage');
     refreshIdleVideo();
   }, 500);
 
+  /* ---------- 干活场景守卫 ----------
+     两种情况都要兜：workStart 的定时链被冻住/抛异常（状态说在干活、台上什么都没有），
+     以及视频本身起不来（404 / 隧道抖动 / 解码失败）。没有这条的话，
+     #petwrap.inwork 会把立绘藏成 opacity:0，整段 working 里背屏只剩背景。 */
+  setInterval(function(){
+    if (!workOn || drag) return;
+    var inwork = wrap.classList.contains('inwork');
+    var t = Date.now() - (workStartedAt || 0);
+    if (!inwork) {
+      if (t < 4000) return;                     // 还在"走过去"那 1.4 秒里
+      var loopReady = wLoop && !wLoop.error && wLoop.readyState >= 2;
+      console.log('[work] scene never came up (t=' + Math.round(t / 1000) + 's) -> '
+        + (loopReady ? 'force inwork' : 'fall back to sprite'));
+      if (loopReady) {
+        if (wIntro) { wIntro.classList.remove('on'); try { wIntro.pause(); } catch (e) { } }
+        playWork(wLoop);
+        wrap.classList.add('inwork');
+      } else {
+        workOn = false;
+        wrap.classList.remove('inwork');
+        refreshIdleVideo();
+      }
+      return;
+    }
+    // 已经进了 inwork：确认真有视频在放，否则回退立绘
+    if (t < 3000) return;
+    var introPlaying = wIntro && !wIntro.error && wIntro.readyState >= 2 && !wIntro.paused;
+    var loopPlaying  = wLoop && !wLoop.error && wLoop.readyState >= 2 && !wLoop.paused;
+    var pokePlaying  = wPoke && !wPoke.error && wPoke.readyState >= 2 && !wPoke.paused;
+    if (introPlaying || loopPlaying || pokePlaying) return;
+    console.log('[work] inwork but no work video is playing -> fall back to sprite');
+    workOn = false;
+    wrap.classList.remove('inwork');
+    refreshIdleVideo();
+  }, 500);
+
   function setIdleVideo(on){
     if (on === idleVideoOn) return;
     idleVideoOn = on;
-    if (!vIdle) return;
+    if (!vIdleVidEl) return;
     if (on) {
-      pos.x = window.innerWidth * IDLE_VIDEO_DX;   // 立绘要对齐到视频里她的位置
+      // 整帧视频没法平移（一移边上就露出下面那层），所以待机时她只能停在视频
+      // 里那个站位；立绘跟着对齐到同一个点，碰她时才不会跳。
+      // 这也意味着"拖到哪儿就留在哪儿"是不成立的 —— 见下面删掉的 savePos 注释。
+      pos.x = window.innerWidth * IDLE_VIDEO_DX;
       clampPos(); applyPos();
       wrap.classList.add('idle-video');
-      vIdle.classList.add('on');
-      var p = vIdle.play();
+      vIdleVidEl.classList.add('on');
+      var p = vIdleVidEl.play();
       if (p && p.catch) p.catch(function(){});
       console.log('[idle-video] on');
     } else {
-      vIdle.classList.remove('on');
-      try { vIdle.pause(); } catch (e) { }
+      vIdleVidEl.classList.remove('on');
+      try { vIdleVidEl.pause(); } catch (e) { }
       wrap.classList.remove('idle-video');
       console.log('[idle-video] off');
     }
@@ -1299,10 +1386,9 @@ var stage    = document.getElementById('stage');
     else setIdleVideo(false);
   }
 
-  try {
-    var saved = JSON.parse(localStorage.getItem('rearpet.pos') || 'null');
-    if (saved && isFinite(saved.x)) { pos.x = saved.x; }
-  } catch (e) { }
+  // 位置不做持久化：待机时她用整帧视频，站的是视频里那个固定点，
+  // 记下来的 x 在页面一加载就会立刻被 setIdleVideo 覆盖（等于死代码，
+  // 只会让人误以为"拖到哪儿能记住"）。要跨页面记位置，得先让待机视频可平移。
   pos.y = 0;
   clampPos(); applyPos();
 
@@ -1331,6 +1417,14 @@ var stage    = document.getElementById('stage');
       idleBackTimer = 0;
       refreshIdleVideo();
     }, 2500);
+
+    // 拖动期间被推迟的状态，现在补跑
+    if (pendingState) {
+      var ps = pendingState;
+      pendingState = null;
+      console.log('[state] apply deferred ' + ps);
+      applyState(ps);
+    }
   }
 
   hit.addEventListener('pointerdown', function(e){
@@ -1347,10 +1441,16 @@ var stage    = document.getElementById('stage');
     clearTimeout(idleBackTimer);
     idleBackTimer = 0;
     setIdleVideo(false);
+    // .settling 的 0.38 秒弹性过渡还挂着时再抓她，每次 applyPos 都会被过渡
+    // "追着走"，手感像在冰上拖 —— 抓起来先摘掉。
+    wrap.classList.remove('settling');
     stopWalk();                                      // 打断自主走动
     drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY,
              ox: pos.x, oy: pos.y, t: Date.now(), lastAt: Date.now(), moved: 0 };
     wrap.classList.add('dragging');
+    // 干活时立绘本来就藏着（视频在演），按下去到移动 14px 之间没有任何反馈。
+    // 直接进扑腾态，抓起来立刻有反应。
+    if (workOn) setLift(true);
     e.preventDefault();
   });
 
@@ -1408,14 +1508,27 @@ var stage    = document.getElementById('stage');
     endDrag(true);
   });
 
-  /* 万不得已的兜底：拖动状态 10 秒没有任何指针动静（不是"按住不动"——
-     按住不动也还会有事件；这是事件彻底丢了），就当松手收尾。 */
+  /* 兜底：**不能**用"多久没动"当判据 —— 触摸屏上手指静止时本来就没有
+     pointermove，捏住她不动 10 秒就会被我们自己强行松手（之后她既不跟手、
+     抬起来也算不成"戳"）。正确的判据是"指针捕获还在不在"，
+     它只在手指真的走了/被系统收走时才释放。
+
+     另外再加一条绝对上限：真遇到"指针事件整条链路都被吞掉"（捕获都没释放）
+     的极端情况，按住 45 秒也一定收尾，不会永远挂着扑腾。
+     上限做成可覆写的变量，验收脚本才有办法快速跑到它。 */
+  window.__dragMaxMs = 45000;
   setInterval(function(){
     if (!drag) return;
-    if (Date.now() - (drag.lastAt || drag.t) < 10000) return;
-    console.log('[drag] stale for 10s -> end');
+    var held = true;
+    try { held = hit.hasPointerCapture(drag.id); } catch (e) { held = true; }
+    if (held) {
+      if (Date.now() - drag.t < (window.__dragMaxMs || 45000)) return;
+      console.log('[drag] held too long (' + Math.round((Date.now() - drag.t) / 1000) + 's) -> end');
+    } else {
+      console.log('[drag] pointer capture gone -> end');
+    }
     endDrag(true);
-  }, 2000);
+  }, 500);
 
   window.addEventListener('resize', function(){ clampPos(); applyPos(); });
 
@@ -1429,7 +1542,8 @@ var stage    = document.getElementById('stage');
   function easeInOut(k){ return k < .5 ? 2*k*k : 1 - Math.pow(-2*k + 2, 2) / 2; }
 
   function savePos(){
-    try { localStorage.setItem('rearpet.pos', JSON.stringify({ x: pos.x, y: 0 })); } catch (e) { }
+    // 位置持久化已停用（见初始化处的注释）：待机用整帧视频，位置是固定的，
+    // 存下来也会立刻被覆盖。保留这个空函数只为不改动调用点。
   }
 
   function stopWalk(){
@@ -1562,15 +1676,19 @@ var stage    = document.getElementById('stage');
 
   /* 为什么不用 fetch：fetch 的超时只能靠 setTimeout(abort) 来实现，而 setTimeout
      正是被节流的那个东西 —— 计时器一冻，abort 永远不发，请求永远挂在那儿。
-     XHR 的 timeout 由网络栈自己计时，跟页面计时器没关系，是这里唯一靠得住的超时。 */
-  function bridgeGet(path, ms){
+     XHR 的 timeout 由网络栈自己计时，跟页面计时器没关系，是这里唯一靠得住的超时。
+
+     handle：可选，调用方自己持有的取消句柄。以前 pollCtl 是全局单值，任何一次
+     /cmdack、/err 完成都会把它清空/覆盖，于是 __forcePoll 的断路器实际上打不中
+     真正挂住的那条 /status（旧连接继续占着，新请求排在它后面）。 */
+  function bridgeGet(path, ms, handle){
     return new Promise(function(resolve, reject){
       var x = new XMLHttpRequest();
       var done = false;
       function fin(fn, v){
         if(done) return;
         done = true;
-        pollCtl = null;
+        if (handle && handle.abort) handle.abort = null;
         try { fn(v); } catch(e){}
       }
       try {
@@ -1587,7 +1705,7 @@ var stage    = document.getElementById('stage');
       x.onerror   = function(){ fin(reject, new Error('net')); };
       x.ontimeout = function(){ fin(reject, new Error('timeout')); };
       x.onabort   = function(){ fin(reject, new Error('abort')); };
-      pollCtl = { abort: function(){ try { x.abort(); } catch(e){} } };
+      if (handle) handle.abort = function(){ try { x.abort(); } catch(e){} };
       try { x.send(); } catch(e){ fin(reject, e); }
     });
   }
@@ -1598,8 +1716,10 @@ var stage    = document.getElementById('stage');
     var gen = ++pollGen;
     polls++;
     pollStartedAt = Date.now();
+    // 本轮自己的取消句柄（断路器只该 abort 这一条 /status）
+    pollCtl = { abort: null };
 
-    bridgeGet('/status', 5000)
+    bridgeGet('/status', 5000, pollCtl)
       .then(function(j){
         if(gen !== pollGen) return;          // 这一轮已经被判死、新的已经在跑
         lastOkAt = Date.now();               // 心跳：这一轮往返成功
@@ -1609,19 +1729,36 @@ var stage    = document.getElementById('stage');
         try {
           applyState(j.state || 'idle');
           if(j.pokeAt && j.pokeAt !== lastPoke){
-            lastPoke = j.pokeAt;
-            try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
-            if(Date.now() > suppressUntil) poke('remote');
+            if (!pokeAdopted) {
+              // 换了 origin（远端 ↔ 内置副本），本地水位是 0：只认领、不重演
+              pokeAdopted = true;
+              lastPoke = j.pokeAt;
+              try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
+              console.log('[poke] adopt existing pokeAt (fresh origin)');
+            } else {
+              lastPoke = j.pokeAt;
+              try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
+              if(Date.now() > suppressUntil) poke('remote');
+            }
+          } else {
+            pokeAdopted = true;
           }
-          // 服务端下发的调试指令（免去 adb 传参的引号麻烦）
+          // 服务端下发的调试指令（免去 adb 传参的引号麻烦）。
+          // 指令带 at：太旧的直接丢弃（手机离线几小时后重连，不该把几分钟前那条
+          // 任意 JS 翻出来执行），照样回执，免得它一直躺在队列里。
           if(j.cmd && j.cmd.id !== lastCmdId){
             lastCmdId = j.cmd.id;
-            try { eval(j.cmd.js); }
-            catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
+            var cmdAge = j.cmd.at ? (Date.now() - j.cmd.at) : 0;
+            if (cmdAge > 120000) {
+              console.log('[cmd] drop stale cmd #' + j.cmd.id + ' age=' + Math.round(cmdAge / 1000) + 's');
+            } else {
+              try { eval(j.cmd.js); }
+              catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
+            }
             // 回执：服务端收到后清掉这条指令。不然页面每次 reload（僵死重载、
             // RELOAD 广播、重进背屏）都会把最后一条历史指令再执行一遍，
             // 遇到 location.reload 那种还成了刷新循环。
-            finally { bridgeGet('/cmdack?id=' + j.cmd.id, 3000).catch(function(){}); }
+            bridgeGet('/cmdack?id=' + j.cmd.id, 3000).catch(function(){});
           }
         } catch(e){
           console.log('[poll] handler error: ' + (e && e.message ? e.message : e));
@@ -1675,7 +1812,7 @@ var stage    = document.getElementById('stage');
         // 硬把 polling 解开，再放新的一轮进去 —— 这是唯一的出口。
         stuckBreaks++;
         console.warn('poll stuck ' + inflight + 'ms, breaker #' + stuckBreaks);
-        try { if (pollCtl) pollCtl.abort(); } catch(e){}
+        try { if (pollCtl && pollCtl.abort) pollCtl.abort(); } catch(e){}
         pollCtl = null;
         polling = false;
       }

@@ -30,11 +30,20 @@ public class Launcher extends Activity {
         try {
             File dir = getExternalFilesDir(null);
             if (dir != null) {
+                // 原子替换：petd 每秒 cat 一次再 rm，直接截断重写会让它读到半个文件
+                // （甚至正好读到空内容），请求就丢了。先写临时文件再 rename。
                 File f = new File(dir, "relocate");
-                FileOutputStream out = new FileOutputStream(f, false);
+                File tmp = new File(dir, "relocate.tmp");
+                FileOutputStream out = new FileOutputStream(tmp, false);
                 out.write(String.valueOf(System.currentTimeMillis()).getBytes("UTF-8"));
                 out.close();
-                wrote = true;
+                wrote = tmp.renameTo(f);
+                if (!wrote) {                       // rename 失败就退回直接写
+                    FileOutputStream o2 = new FileOutputStream(f, false);
+                    o2.write(String.valueOf(System.currentTimeMillis()).getBytes("UTF-8"));
+                    o2.close();
+                    wrote = true;
+                }
                 Log.i(TAG, "launcher: 已写搬家请求 " + f.getAbsolutePath());
             }
         } catch (Throwable t) {
