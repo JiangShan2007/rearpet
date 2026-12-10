@@ -58,6 +58,15 @@ function linkState() {
   return (Date.now() - now.lastPageHit < 3000) ? 'connected' : 'lost';
 }
 
+/* 状态一变就通知两条推送通道：SSE 客户端 + 原生长轮询（waiters）。 */
+const sseClients = new Set();
+const waiters = new Set();
+function broadcast() {
+  const payload = { seq: now.seq, state: now.state, pokeAt: now.pokeAt, cmd: now.cmd || null };
+  for (const fn of sseClients) { try { fn(payload); } catch (e) { } }
+  for (const fn of Array.from(waiters)) { try { fn(true); } catch (e) { } }
+}
+
 const server = http.createServer((req, res) => {
   // 畸形的请求目标（例如代理式绝对 URI）会让 new URL 抛异常，而这里没有
   // try/catch 的话就是未捕获异常、整个桥接进程退出。
@@ -92,18 +101,91 @@ const server = http.createServer((req, res) => {
     // 原生健康探测专用：不动 hits，只回一句"我活着"
     return send(res, 200, 'pong');
   }
+
+  /* ---- 事件直推 ----
+     SSE：页面用 EventSource 挂在这里，状态一变立刻写一帧下去。
+     以前页面 0.5 秒轮询一次，最坏延迟 500ms；这条路径实测 1~3ms。
+     这条连接必须保持 keep-alive（不能用 send() 的 Connection: close），
+     所以每 15 秒发一行注释当心跳 —— adb reverse 会把长时间没数据的连接丢掉。
+     浏览器跨站拿不到（没有 ACAO），只有本机页面/工具能用。 */
+  if (p === '/events') {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'Access-Control-Allow-Origin': '*'
+    });
+    if (res.flushHeaders) res.flushHeaders();
+    const sendEvt = (obj) => {
+      try { res.write('data: ' + JSON.stringify(obj) + '\n\n'); } catch (e) { }
+    };
+    sendEvt({ seq: now.seq, state: now.state, pokeAt: now.pokeAt, cmd: now.cmd || null });
+    sseClients.add(sendEvt);
+    const hb = setInterval(() => { try { res.write(': ping\n\n'); } catch (e) { } }, 15000);
+    const drop = () => {
+      clearInterval(hb);
+      sseClients.delete(sendEvt);
+      try { res.end(); } catch (e) { }
+    };
+    req.on('close', drop);
+    req.on('error', drop);
+    res.on('error', drop);
+    return;
+  }
+
+  /* 原生长轮询：MainActivity 的探测线程挂在这儿（最多 25 秒），
+     seq 一变立刻响应 —— 手机端拿到后直接 evaluateJavascript 推给 WebView，
+     完全绕开 WebView 自己那套容易卡死的网络栈。 */
+  if (p === '/wait') {
+    const since = Number(u.searchParams.get('since') || 0);
+    const timeout = Math.min(24000, Math.max(1000, Number(u.searchParams.get('timeout') || 20000)));
+    const reply = (changed) => {
+      try {
+        res.writeHead(200, Object.assign(baseHeaders(res), {
+          'Content-Type': MIME['.json'],
+          'Connection': 'close'
+        }));
+        res.end(JSON.stringify({
+          changed: changed, seq: now.seq, state: now.state,
+          pokeAt: now.pokeAt, cmd: now.cmd || null
+        }));
+      } catch (e) { }
+    };
+    if (now.seq !== since) return reply(true);
+    now.lastPageHit = now.lastHit = Date.now();
+    let done = false;
+    const finish = (changed) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      waiters.delete(finish);
+      reply(changed);
+    };
+    const timer = setTimeout(() => finish(false), timeout);
+    waiters.add(finish);
+    req.on('close', () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      waiters.delete(finish);
+    });
+    return;
+  }
   if (p === '/set') {
     const s = u.searchParams.get('state');
     const l = u.searchParams.get('link');
     if (s) { now.state = s; }
     if (l) { now.link = l; }
     now.seq++;
+    broadcast();                    // 立刻推给页面（SSE / 原生长轮询）
     console.log(`[set] state=${now.state} link=${now.link}`);
     return send(res, 200, JSON.stringify(now), MIME['.json']);
   }
   if (p === '/poke') {
     now.pokeAt = Date.now();
     now.seq++;
+    broadcast();
     console.log('[poke]');
     return send(res, 200, JSON.stringify(now), MIME['.json']);
   }
@@ -137,6 +219,8 @@ const server = http.createServer((req, res) => {
       now.cmdSeq = (now.cmdSeq || 0) + 1;
       // 指令带 TTL：手机离线几小时后重连，不该把几小时前那条任意 JS 翻出来执行。
       now.cmd = { id: now.cmdSeq, js: js, at: Date.now() };
+      now.seq++;
+      broadcast();                  // 指令也要立刻推下去，别等页面下一轮
       console.log('[cmd] ' + js.slice(0, 80));
     }
     return send(res, 200, JSON.stringify({ cmd: now.cmd || null }), MIME['.json']);

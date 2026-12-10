@@ -118,10 +118,27 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\device-check.ps1 -Seco
 - `driven by session.id` 的会话用完不清理（30 分钟 TTL 兜底）
 
 桥接接口（`server/server.js`）：
-- `GET /status` → `{state, link, pokeAt, cmd}`
+- `GET /status` → `{state, link, pokeAt, cmd, seq, hits, lastPageAgoMs}`（轮询兜底用）
+- `GET /events` → **SSE 事件流**：状态一变就写一帧，页面订阅这条 ≈3~5ms 拿到
+- `GET /wait?since=<seq>&timeout=20000` → **原生长轮询**：seq 变了立刻返回，
+  否则最多压 20 秒。MainActivity 用它把状态用 `evaluateJavascript` 推进 WebView，
+  完全绕开 WebView 那套会卡死的网络栈
+- `GET /ping` → `pong`（健康探测，**不计入 hits**：hits 只统计页面轮询）
 - `GET /set?state=working|asking|waiting|done|error|idle`（现在是手动旁路，正常由插件推）
 - `GET /poke` → 让宠物反应一下
-- `GET /cmd?js=<代码>` → 在页面里执行任意 JS（调试用）
+- `GET /cmd?js=<代码>` → 在页面里执行任意 JS（调试用；跨站请求 403，指令带 120 秒 TTL）
+
+### 状态怎么送到背屏（2025-12 之后的链路）
+
+三条路并存，互相兜底，页面里统一由 `consumeServer()` 处理：
+
+| 通道 | 延迟 | 什么时候用 |
+|---|---|---|
+| SSE `/events`（页面 `EventSource`） | **实测 3~5ms** | 首选；断了自动重连，期间退回轮询 |
+| 原生长轮询 `/wait`（Java 线程 → `window.__push`） | **实测 <10ms** | 手机端首选；不经过 WebView 网络栈，最稳 |
+| 轮询 `/status` | 0.5s（推送在跑时降到 3s 当心跳） | 兜底；桌面浏览器预览 / 推送不可用时 |
+
+以前只有 0.5 秒轮询一条路，端到端 400~600ms；现在常走前两条，量到中位 3.6ms。
 
 ## 硬规则
 

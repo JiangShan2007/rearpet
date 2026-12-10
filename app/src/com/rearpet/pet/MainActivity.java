@@ -405,46 +405,91 @@ public class MainActivity extends Activity {
     private volatile boolean nativeBridgeOk = false;
 
     /**
-     * 每 10 秒在后台线程探一次桥接。
+     * 后台线程：长轮询 /wait 把状态**推**进页面，而不是等页面轮询。
      *
-     * 为什么要原生自己探：页面卡死时它自报的一切都不可信（连 fetch 都不返回），
-     * 必须有一个独立于 WebView 的健康信号，才能判断"是页面坏了"还是"电脑不通"。
+     * 为什么要原生来做：WebView 自己那套网络栈在真机上卡死过（fetch 永不返回），
+     * 而这条 Java 线程一直好使。它挂在 /wait 上（服务端最多压 20 秒），
+     * 状态一变服务端立刻响应 → 这里 evaluateJavascript 调 window.__push(json)
+     * → 页面毫秒级切状态，完全绕开 WebView 的网络栈。
+     *
+     * 顺带它也是健康信号：拿到响应就说明桥接可达，超时/异常就是不可达。
      */
     private void startBridgeProbe() {
         if (bridgeProbeThread != null) return;
         bridgeProbeThread = new Thread(new Runnable() {
             @Override public void run() {
+                long since = 0;
                 while (!isFinishing()) {
                     boolean ok = false;
+                    long nextSince = since;
+                    String body = null;
                     java.net.HttpURLConnection c = null;
                     try {
-                        // 打 /ping 不打 /status：/status 的 hits 是"页面还在不在轮询"
-                        // 的服务端判据，原生探活混进去会让这条证据永远成立。
                         c = (java.net.HttpURLConnection) new java.net.URL(
-                                "http://127.0.0.1:8080/ping").openConnection();
-                        c.setConnectTimeout(2000);
-                        c.setReadTimeout(2000);
+                                "http://127.0.0.1:8080/wait?since=" + since + "&timeout=20000")
+                                .openConnection();
+                        c.setConnectTimeout(3000);
+                        c.setReadTimeout(25000);
                         c.setUseCaches(false);
-                        ok = c.getResponseCode() == 200;
-                        // 必须把流读掉，否则连接不释放
-                        java.io.InputStream in = c.getInputStream();
-                        byte[] buf = new byte[512];
-                        while (in.read(buf) > 0) { /* drain */ }
-                        in.close();
+                        c.setRequestProperty("Connection", "close");
+                        int code = c.getResponseCode();
+                        ok = code == 200;
+                        if (ok) {
+                            java.io.InputStream in = c.getInputStream();
+                            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                            byte[] buf = new byte[1024];
+                            int n;
+                            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                            in.close();
+                            body = bos.toString("UTF-8");
+                        }
                     } catch (Throwable ignored) {
                     } finally {
                         if (c != null) c.disconnect();
                     }
+
                     if (ok != nativeBridgeOk) {
                         nativeBridgeOk = ok;
                         Log.i(TAG, "native probe: bridge " + (ok ? "reachable" : "unreachable"));
                     }
-                    try { Thread.sleep(10000); } catch (InterruptedException e) { return; }
+
+                    if (ok && body != null) {
+                        // 从响应里读回 seq，下一次带上它（服务端据此判断"变没变"）
+                        long seq = jsonLong(body, "\"seq\":");
+                        if (seq > 0) nextSince = seq;
+                        if (body.contains("\"changed\":true") && web != null) {
+                            final String js = "window.__push ? window.__push(" + body + ") : 'no-hook'";
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    try { if (web != null) web.evaluateJavascript(js, null); }
+                                    catch (Throwable ignored) { }
+                                }
+                            });
+                        }
+                    } else {
+                        // 连不上：别转成疯狂重试，等一下再说
+                        try { Thread.sleep(2000); } catch (InterruptedException e) { return; }
+                    }
+                    since = nextSince;
                 }
             }
-        }, "rearpet-probe");
+        }, "rearpet-push");
         bridgeProbeThread.setDaemon(true);
         bridgeProbeThread.start();
+    }
+
+    /** 从 JSON 文本里抠一个 long 字段（只用于读 seq，不值得引入 JSON 库）。 */
+    private static long jsonLong(String json, String key) {
+        int i = json.indexOf(key);
+        if (i < 0) return -1;
+        i += key.length();
+        int j = i;
+        while (j < json.length()) {
+            char ch = json.charAt(j);
+            if (ch == '-' || (ch >= '0' && ch <= '9')) j++;
+            else break;
+        }
+        try { return Long.parseLong(json.substring(i, j)); } catch (Exception e) { return -1; }
     }
 
     /**

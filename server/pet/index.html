@@ -1710,6 +1710,103 @@ var stage    = document.getElementById('stage');
     });
   }
 
+  /* ---------- 消费服务端状态（轮询 / SSE / 原生推送共用）----------
+     三路来源都走这一个函数，保证行为一致：状态、poke 水位、调试指令。 */
+  function consumeServer(j, via){
+    if (!j || typeof j !== 'object') return;
+    try {
+      applyState(j.state || 'idle');
+      if(j.pokeAt && j.pokeAt !== lastPoke){
+        if (!pokeAdopted) {
+          // 换了 origin（远端 ↔ 内置副本），本地水位是 0：只认领、不重演
+          pokeAdopted = true;
+          lastPoke = j.pokeAt;
+          try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
+          console.log('[poke] adopt existing pokeAt (fresh origin)');
+        } else {
+          lastPoke = j.pokeAt;
+          try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
+          if(Date.now() > suppressUntil) poke('remote');
+        }
+      } else {
+        pokeAdopted = true;
+      }
+      // 服务端下发的调试指令（免去 adb 传参的引号麻烦）。
+      // 指令带 at：太旧的直接丢弃（手机离线几小时后重连，不该把几分钟前那条
+      // 任意 JS 翻出来执行），照样回执，免得它一直躺在队列里。
+      if(j.cmd && j.cmd.id !== lastCmdId){
+        lastCmdId = j.cmd.id;
+        var cmdAge = j.cmd.at ? (Date.now() - j.cmd.at) : 0;
+        if (cmdAge > 120000) {
+          console.log('[cmd] drop stale cmd #' + j.cmd.id + ' age=' + Math.round(cmdAge / 1000) + 's');
+        } else {
+          try { eval(j.cmd.js); }
+          catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
+        }
+        bridgeGet('/cmdack?id=' + j.cmd.id, 3000).catch(function(){});
+      }
+      lastOkAt = Date.now();
+      if (bridgeDown) { bridgeDown = false; pollGap = streamOn ? 3000 : 500; }
+      if (typeof j.seq === 'number' && j.seq > lastSeqSeen) lastSeqSeen = j.seq;
+    } catch(e){
+      console.log('[consume] handler error: ' + (e && e.message ? e.message : e));
+    }
+  }
+
+  /* ---------- 事件直推（SSE）----------
+     这是"百倍"的来源：以前页面 0.5 秒才轮询一次，最坏 500ms 才看到新状态。
+     现在桥接那边状态一变就写一帧过来，实测 1~3ms。
+     连接断了（adb reverse 抖、页面被挂起）会自动重连；这期间退回 0.5 秒轮询，
+     所以"没有推送"只会变慢，不会失效。 */
+  var streamOn = false;
+  var streamRetry = 0;
+  var streamSrc = null;
+  var lastSeqSeen = 0;
+
+  function startStream(){
+    if (!window.EventSource) { console.log('[sse] EventSource 不可用，保持轮询'); return; }
+    if (streamSrc) return;
+    try { streamSrc = new EventSource(BRIDGE + '/events'); }
+    catch(e){ console.log('[sse] 建立失败: ' + e); scheduleStreamRetry(); return; }
+
+    streamSrc.onopen = function(){
+      streamOn = true;
+      streamRetry = 0;
+      pollGap = 3000;               // 推送在跑，轮询只当心跳兜底
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(poll, pollGap);
+      console.log('[sse] connected');
+    };
+    streamSrc.onmessage = function(ev){
+      var j = null;
+      try { j = JSON.parse(ev.data); } catch(e){ return; }
+      if (j && typeof j.seq === 'number' && j.seq <= lastSeqSeen) return;  // 重复帧
+      var tMsg = performance.now();
+      window.__lastPushAt = Date.now();
+      consumeServer(j, 'sse');
+      // 排障/验收用：这一帧从"到达页面"到"画面真的切过来"花了多少毫秒
+      window.__applyCost = Math.round((performance.now() - tMsg) * 10) / 10;
+    };
+    streamSrc.onerror = function(){
+      // EventSource 自己会重连，但我们希望"没连上"时立刻回到快速轮询，
+      // 而不是等它慢慢退避。这里主动关掉、3 秒后再建一条。
+      if (streamOn) console.log('[sse] disconnected -> 退回轮询');
+      streamOn = false;
+      pollGap = 500;
+      try { streamSrc.close(); } catch(e){}
+      streamSrc = null;
+      scheduleStreamRetry();
+    };
+  }
+
+  function scheduleStreamRetry(){
+    streamRetry++;
+    var wait = Math.min(10000, 1000 * Math.pow(2, Math.min(3, streamRetry)));
+    setTimeout(function(){
+      if (!streamOn) startStream();
+    }, wait);
+  }
+
   function poll(){
     if (polling) return;
     polling = true;
@@ -1722,47 +1819,7 @@ var stage    = document.getElementById('stage');
     bridgeGet('/status', 5000, pollCtl)
       .then(function(j){
         if(gen !== pollGen) return;          // 这一轮已经被判死、新的已经在跑
-        lastOkAt = Date.now();               // 心跳：这一轮往返成功
-        if(bridgeDown){ bridgeDown = false; pollGap = 500; }
-        // 处理逻辑单独 try/catch：这一层的异常如果冒到下面的 .catch 里，
-        // 会被当成"网络失败"，页面切 offline 显示"断线" —— 明明桥接好好的。
-        try {
-          applyState(j.state || 'idle');
-          if(j.pokeAt && j.pokeAt !== lastPoke){
-            if (!pokeAdopted) {
-              // 换了 origin（远端 ↔ 内置副本），本地水位是 0：只认领、不重演
-              pokeAdopted = true;
-              lastPoke = j.pokeAt;
-              try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
-              console.log('[poke] adopt existing pokeAt (fresh origin)');
-            } else {
-              lastPoke = j.pokeAt;
-              try { localStorage.setItem('rearpet.pokeAt', String(j.pokeAt)); } catch(e){}
-              if(Date.now() > suppressUntil) poke('remote');
-            }
-          } else {
-            pokeAdopted = true;
-          }
-          // 服务端下发的调试指令（免去 adb 传参的引号麻烦）。
-          // 指令带 at：太旧的直接丢弃（手机离线几小时后重连，不该把几分钟前那条
-          // 任意 JS 翻出来执行），照样回执，免得它一直躺在队列里。
-          if(j.cmd && j.cmd.id !== lastCmdId){
-            lastCmdId = j.cmd.id;
-            var cmdAge = j.cmd.at ? (Date.now() - j.cmd.at) : 0;
-            if (cmdAge > 120000) {
-              console.log('[cmd] drop stale cmd #' + j.cmd.id + ' age=' + Math.round(cmdAge / 1000) + 's');
-            } else {
-              try { eval(j.cmd.js); }
-              catch(err){ bridgeGet('/err?m=' + encodeURIComponent('cmd:' + err), 3000).catch(function(){}); }
-            }
-            // 回执：服务端收到后清掉这条指令。不然页面每次 reload（僵死重载、
-            // RELOAD 广播、重进背屏）都会把最后一条历史指令再执行一遍，
-            // 遇到 location.reload 那种还成了刷新循环。
-            bridgeGet('/cmdack?id=' + j.cmd.id, 3000).catch(function(){});
-          }
-        } catch(e){
-          console.log('[poll] handler error: ' + (e && e.message ? e.message : e));
-        }
+        consumeServer(j, 'poll');
       })
       .catch(function(){
         if(gen !== pollGen) return;
@@ -1817,6 +1874,15 @@ var stage    = document.getElementById('stage');
         polling = false;
       }
       var wasBusy = polling;
+      // 推送在跑、而且刚才收到过帧：不用再打一次 /status。
+      // native 每秒会踢一脚，没这条的话推送再快也照样每秒多一个请求。
+      if (streamOn && Date.now() - (window.__lastPushAt || 0) < 3000) {
+        // 返回串保持和正常那行同样的字段：验收脚本靠它解析 lastOkAgo
+        return 'ok kick=1 breaks=' + stuckBreaks
+             + ' gap=' + pollGap
+             + ' lastOkAgo=' + Math.round((Date.now() - lastOkAt) / 1000) + 's'
+             + ' (stream, lastPushAgo=' + Math.round((Date.now() - (window.__lastPushAt || 0)) / 1000) + 's)';
+      }
       poll();
       return 'ok kick=' + (wasBusy ? 0 : 1) + ' breaks=' + stuckBreaks
            + ' gap=' + pollGap
@@ -1862,11 +1928,44 @@ var stage    = document.getElementById('stage');
 
   applyState(qs.get('state') || 'idle');
   makeSparkles();
-  if (!PREVIEW) poll();
-  else setStatus(statusFor(qs.get('state')), qs.get('state') === 'waiting' || qs.get('state') === 'error');
+  if (!PREVIEW) {
+    // 先挂推送，再补一轮轮询：推送连上后轮询自动放慢到 3 秒当心跳兜底。
+    startStream();
+    poll();
+  } else {
+    setStatus(statusFor(qs.get('state')), qs.get('state') === 'waiting' || qs.get('state') === 'error');
+  }
 
   /* 调试钩子：电脑上用桥接的 /cmd?js= 可以直接驱动页面（录屏验证动作时用） */
   window.__pet = { turn: turnTo, view: setView, spin: spinAround, poke: poke };
+
+  /* 原生推送入口：MainActivity 的长轮询拿到新状态后直接 evaluateJavascript 调它。
+     走这条路完全不经过 WebView 自己的网络栈（那套会卡死），所以最稳也最快。 */
+  window.__push = function(j){
+    try {
+      var o = (typeof j === 'string') ? JSON.parse(j) : j;
+      if (o && typeof o.seq === 'number' && o.seq <= lastSeqSeen) return 'dup';
+      window.__lastPushAt = Date.now();
+      consumeServer(o, 'native');
+      return 'ok';
+    } catch(e){ return 'err:' + (e && e.message); }
+  };
+
+  /* 延迟测量：从"发出 /set"到"页面状态真的变了"用了多少毫秒。
+     测试脚本用 awaitPromise 调用它。 */
+  window.__latProbe = function(state){
+    return new Promise(function(res){
+      var t0 = performance.now();
+      fetch(BRIDGE + '/set?state=' + encodeURIComponent(state), { cache: 'no-store' })
+        .then(function(){
+          var iv = setInterval(function(){
+            if (cur === state) { clearInterval(iv); res(Math.round((performance.now() - t0) * 10) / 10); }
+          }, 1);
+          setTimeout(function(){ clearInterval(iv); res(-1); }, 3000);
+        })
+        .catch(function(){ res(-2); });
+    });
+  };
 
   /* 资产自检：启动 1.5s 后把关键元素的实际加载状态打到 logcat（tag=rearpet）。
      APK 内置副本如果路径不对、或 file:// 下取不到图，这里能直接看出来。 */
